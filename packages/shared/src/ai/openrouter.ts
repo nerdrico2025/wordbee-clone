@@ -7,7 +7,9 @@ import { ARTICLE_TYPE_PROMPTS } from "../prompts/article-types/index.js";
 import { slugify } from "../slugify.js";
 import { parseDistributionCopyResponse } from "./distribution-copy.js";
 import { chooseCategoryWith } from "./category-choice.js";
+import { chooseArticleTypeWith } from "./article-type-choice.js";
 import type {
+  ChooseArticleTypeInput,
   ChooseCategoryInput,
   GenerateArticleInput,
   GenerateDistributionCopyInput,
@@ -32,7 +34,7 @@ const EXTRA_HEADERS = {
   "X-Title": "Wordbee Clone",
 };
 
-type OpenRouterCallTipo = "titulo" | "artigo" | "imagem" | "copy_distribuicao" | "categoria";
+type OpenRouterCallTipo = "titulo" | "artigo" | "imagem" | "copy_distribuicao" | "categoria" | "tipo";
 type OpenRouterCallModo = "stream" | "sync";
 
 /**
@@ -76,7 +78,7 @@ async function chatCompletion(
   model: string,
   systemPrompt: string,
   userPrompt: string,
-  tipo: "titulo" | "artigo" | "copy_distribuicao" | "categoria"
+  tipo: "titulo" | "artigo" | "copy_distribuicao" | "categoria" | "tipo"
 ): Promise<string> {
   const startedAt = Date.now();
   try {
@@ -145,6 +147,10 @@ Não use markdown nem texto fora do JSON.`;
 
     async chooseCategory(input: ChooseCategoryInput) {
       return chooseCategoryWith(input, (system, user) => chatCompletion(apiKey, model, system, user, "categoria"));
+    },
+
+    async chooseArticleType(input: ChooseArticleTypeInput) {
+      return chooseArticleTypeWith(input, (system, user) => chatCompletion(apiKey, model, system, user, "tipo"));
     },
   };
 }

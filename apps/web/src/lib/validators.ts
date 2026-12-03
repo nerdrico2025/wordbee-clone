@@ -104,7 +104,10 @@ export const createProductionLineSchema = z.object({
   categoriaAutomatica: z.boolean().optional(),
   iaTexto: aiProviderEnum,
   iaImagem: aiProviderEnum,
-  tipoArtigo: articleTypeEnum,
+  // Opcional só quando tipoAutomatico = true (validado no superRefine abaixo).
+  tipoArtigo: articleTypeEnum.optional(),
+  // A IA escolhe o tipo a cada artigo; tipoArtigo vira só reserva (GUIA_COMPLETO).
+  tipoAutomatico: z.boolean().optional(),
   temas: z
     .array(z.string().min(1))
     .min(1, "Informe ao menos um tema."),
@@ -113,6 +116,10 @@ export const createProductionLineSchema = z.object({
   statusWp: z.enum(["PUBLISH", "DRAFT"]),
   promptCustomizado: z.string().optional(),
   rateLimitBehavior: z.enum(["ADIAR", "PAUSAR"]).optional(),
+}).superRefine((data, ctx) => {
+  if (!data.tipoAutomatico && !data.tipoArtigo) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["tipoArtigo"], message: "Selecione o tipo de artigo." });
+  }
 });
 
 export const generateLineTitlesSchema = z.object({

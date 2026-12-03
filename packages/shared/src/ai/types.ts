@@ -60,6 +60,14 @@ export interface ChooseCategoryInput {
   categorias: WpCategory[];
 }
 
+/** Entrada de `TextProvider.chooseArticleType` (linha com tipo automático). */
+export interface ChooseArticleTypeInput {
+  tema: string;
+  /** Tipos dos últimos artigos/itens da fila da linha, do mais novo para o mais antigo. */
+  tiposRecentes?: ArticleTypeSlug[];
+  promptCustomizado?: string;
+}
+
 export interface TextProvider {
   generateTitles(input: GenerateTitlesInput): Promise<string[]>;
   generateArticle(input: GenerateArticleInput): Promise<GeneratedArticle>;
@@ -80,6 +88,12 @@ export interface TextProvider {
    * lista. Prompt e regras em `category-choice.ts` (um lugar só).
    */
   chooseCategory(input: ChooseCategoryInput): Promise<WpCategory>;
+  /**
+   * Escolhe o tipo de artigo que melhor combina com o tema, entre os
+   * permitidos no automático. Lança erro se a IA devolver outro código.
+   * Prompt e regras em `article-type-choice.ts` (um lugar só).
+   */
+  chooseArticleType(input: ChooseArticleTypeInput): Promise<ArticleTypeSlug>;
 }
 
 export interface ReferenceImageInput {

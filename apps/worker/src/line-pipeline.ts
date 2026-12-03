@@ -10,6 +10,7 @@ import {
   createPost,
   listCategories,
   pickLeastRecentlyUsedTema,
+  recentArticleTypes,
   getStorageDriver,
   AiProviderError,
   WordPressError,
@@ -159,18 +160,42 @@ async function runProductionLineInner(redis: Redis, lineId: string, log: LogFn):
     orderBy: { previstoPara: "asc" },
   });
 
+  // Ordem: tema → tipo → título → conteúdo (o tipo influencia o título).
+  // Itens antigos da fila (sem tema gravado) mantêm o sorteio de antes.
+  const tema = titleItem ? (titleItem.tema ?? pickRandomTema(line.temas)) : await pickNextTema(lineId, line.temas);
+
+  // Tipo: fixo da linha, ou (linha automática) o gravado no item da fila;
+  // sem item ou item sem tipo, a IA escolhe agora. Falha e rate limit têm o
+  // mesmo tratamento da geração de título.
+  let tipo = line.tipoArtigo as ArticleTypeSlug;
+  if (line.tipoAutomatico) {
+    if (titleItem?.tipo) {
+      tipo = titleItem.tipo as ArticleTypeSlug;
+    } else {
+      try {
+        tipo = await chooseTipo(redis, textProvider, line.iaTexto, lineId, tema, line.promptCustomizado);
+        log({ lineId, event: "tipo_escolhido", detail: tipo });
+      } catch (err) {
+        if (isRateLimit(err)) {
+          await handleRateLimit(line.id, line.rateLimitBehavior);
+          log({ lineId, event: "rate_limit_tipo" });
+          return;
+        }
+        await handleDeterministicFailure(line.id, line.consecutiveFailures, toUserMessage(err), line.intervaloMin, line.nextRunAt);
+        log({ lineId, event: "falha_tipo", detail: toUserMessage(err) });
+        return;
+      }
+    }
+  }
+
   let titulo: string;
-  let tema: string;
   if (titleItem) {
     titulo = titleItem.titulo;
-    // Itens antigos (sem tema gravado) mantêm o sorteio de antes.
-    tema = titleItem.tema ?? pickRandomTema(line.temas);
   } else {
-    tema = await pickNextTema(lineId, line.temas);
     const usados = await getUsedTitles(lineId);
     try {
       const sugestoes = await withProviderSlot(redis, line.iaTexto, () =>
-        textProvider.generateTitles({ tipo: line.tipoArtigo as ArticleTypeSlug, tema, quantidade: 1, titulosExistentes: usados })
+        textProvider.generateTitles({ tipo, tema, quantidade: 1, titulosExistentes: usados })
       );
       titulo = sugestoes[0] ?? `${tema} — ${new Date().toLocaleDateString("pt-BR")}`;
     } catch (err) {
@@ -207,7 +232,7 @@ async function runProductionLineInner(redis: Redis, lineId: string, log: LogFn):
         wpSiteId: line.wpSiteId,
         titulo,
         tema,
-        tipo: line.tipoArtigo,
+        tipo,
         origem: "LINHA",
         status: "PROCESSANDO",
         iaTexto: line.iaTexto,
@@ -242,9 +267,11 @@ async function runProductionLineInner(redis: Redis, lineId: string, log: LogFn):
       let finalTitulo = fresh.titulo;
 
       if (!contentHtml) {
+        // Tipo do ARTIGO (gravado na criação): nova tentativa reaproveita.
+        const tipoArtigo = (fresh.tipo ?? tipo) as ArticleTypeSlug;
         const gerado = await withProviderSlot(redis, line.iaTexto, () =>
           textProvider.generateArticle({
-            tipo: line.tipoArtigo as ArticleTypeSlug,
+            tipo: tipoArtigo,
             tema,
             titulo,
             promptCustomizado: line.promptCustomizado ?? undefined,
@@ -358,7 +385,7 @@ async function runProductionLineInner(redis: Redis, lineId: string, log: LogFn):
   });
 
   if (!atingiuMaximo) {
-    await replenishTitleQueue(redis, line.id, textProvider, line.iaTexto, line.tipoArtigo as ArticleTypeSlug, line.temas, line.intervaloMin).catch((err) =>
+    await replenishTitleQueue(redis, line.id, textProvider, line.iaTexto, line.tipoArtigo as ArticleTypeSlug, line.temas, line.intervaloMin, log).catch((err) =>
       log({ lineId, event: "falha_reposicao_fila", detail: toUserMessage(err) })
     );
   }
@@ -413,6 +440,33 @@ async function pickNextTema(lineId: string, temas: string[]): Promise<string> {
   return pickLeastRecentlyUsedTema(temas, usos);
 }
 
+/**
+ * Linha com tipo automático: a IA escolhe o tipo para o tema, vendo os tipos
+ * dos últimos 3 artigos/itens da fila para variar. Ver `article-type-choice.ts`.
+ */
+async function chooseTipo(
+  redis: Redis,
+  textProvider: ReturnType<typeof createTextProvider>,
+  iaTexto: string,
+  lineId: string,
+  tema: string,
+  promptCustomizado: string | null
+): Promise<ArticleTypeSlug> {
+  const [artigos, fila] = await Promise.all([
+    prisma.article.findMany({ where: { lineId }, orderBy: { createdAt: "desc" }, take: 3, select: { tipo: true, createdAt: true } }),
+    prisma.titleQueueItem.findMany({
+      where: { lineId, status: "NA_FILA", tipo: { not: null } },
+      orderBy: { createdAt: "desc" },
+      take: 3,
+      select: { tipo: true, createdAt: true },
+    }),
+  ]);
+  const tiposRecentes = recentArticleTypes([...artigos, ...fila] as { tipo: ArticleTypeSlug | null; createdAt: Date }[]);
+  return withProviderSlot(redis, iaTexto, () =>
+    textProvider.chooseArticleType({ tema, tiposRecentes, promptCustomizado: promptCustomizado ?? undefined })
+  );
+}
+
 async function getUsedTitles(lineId: string): Promise<string[]> {
   const [queued, published] = await Promise.all([
     prisma.titleQueueItem.findMany({ where: { lineId }, select: { titulo: true } }),
@@ -446,7 +500,8 @@ async function replenishTitleQueue(
   iaTexto: string,
   tipoArtigo: ArticleTypeSlug,
   temas: string[],
-  intervaloMin: number
+  intervaloMin: number,
+  log: LogFn
 ): Promise<void> {
   const line = await prisma.productionLine.findUnique({ where: { id: lineId } });
   if (!line || line.status !== "ATIVA") return;
@@ -455,9 +510,14 @@ async function replenishTitleQueue(
   if (queueCount >= 3) return;
 
   const tema = await pickNextTema(lineId, temas);
+  let tipo: ArticleTypeSlug | null = null;
+  if (line.tipoAutomatico) {
+    tipo = await chooseTipo(redis, textProvider, iaTexto, lineId, tema, line.promptCustomizado);
+    log({ lineId, event: "tipo_escolhido", detail: tipo });
+  }
   const usados = await getUsedTitles(lineId);
   const sugestoes = await withProviderSlot(redis, iaTexto, () =>
-    textProvider.generateTitles({ tipo: tipoArtigo, tema, quantidade: 1, titulosExistentes: usados })
+    textProvider.generateTitles({ tipo: tipo ?? tipoArtigo, tema, quantidade: 1, titulosExistentes: usados })
   );
   const titulo = sugestoes[0];
   if (!titulo) return;
@@ -465,5 +525,5 @@ async function replenishTitleQueue(
   const last = await prisma.titleQueueItem.findFirst({ where: { lineId, status: "NA_FILA" }, orderBy: { previstoPara: "desc" } });
   const base = last?.previstoPara ?? new Date();
   const previstoPara = new Date(base.getTime() + intervaloMin * 60_000);
-  await prisma.titleQueueItem.create({ data: { lineId, titulo, tema, previstoPara, status: "NA_FILA" } });
+  await prisma.titleQueueItem.create({ data: { lineId, titulo, tema, tipo, previstoPara, status: "NA_FILA" } });
 }

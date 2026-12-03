@@ -242,6 +242,10 @@ model ProductionLine {
   iaTexto             AiProvider        @map("ia_texto")
   iaImagem            AiProvider        @map("ia_imagem")
   tipoArtigo          ArticleType       @map("tipo_artigo")
+  // true = a cada artigo a IA escolhe o tipo (tema → tipo → título → conteúdo).
+  // tipoArtigo fica com GUIA_COMPLETO só como reserva da coluna obrigatória;
+  // nunca é exibido nem usado. Ver DECISIONS.md "tipo de artigo automático".
+  tipoAutomatico      Boolean           @default(false) @map("tipo_automatico")
   temas               String[]
   intervaloMin        Int               @map("intervalo_min")
   maxArtigos          Int?              @map("max_artigos")
@@ -297,6 +301,9 @@ model TitleQueueItem {
   titulo       String
   // Tema usado para gerar o título; nulo em itens antigos (anteriores a este campo).
   tema         String?
+  // Tipo escolhido para o título (linha com tipo automático); nulo em linhas
+  // com tipo fixo e em itens antigos.
+  tipo         ArticleType?
   previstoPara DateTime    @map("previsto_para")
   status       TitleStatus @default(NA_FILA)
   createdAt    DateTime    @default(now()) @map("created_at")

@@ -35,6 +35,7 @@ export default async function LineDetailPage({ params }: { params: { id: string 
         iaTexto: line.iaTexto,
         iaImagem: line.iaImagem,
         tipoArtigo: line.tipoArtigo,
+        tipoAutomatico: line.tipoAutomatico,
         temas: line.temas,
         intervaloMin: line.intervaloMin,
         maxArtigos: line.maxArtigos,
@@ -51,6 +52,7 @@ export default async function LineDetailPage({ params }: { params: { id: string 
         articles: line.articles.map((a) => ({
           id: a.id,
           titulo: a.titulo,
+          tipo: a.tipo,
           status: a.status,
           wpUrl: a.wpUrl,
           publishedAt: a.publishedAt?.toISOString() ?? null,

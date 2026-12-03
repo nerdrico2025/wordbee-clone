@@ -7,7 +7,9 @@ import { ARTICLE_TYPE_PROMPTS } from "../prompts/article-types/index.js";
 import { slugify } from "../slugify.js";
 import { parseDistributionCopyResponse } from "./distribution-copy.js";
 import { chooseCategoryWith } from "./category-choice.js";
+import { chooseArticleTypeWith } from "./article-type-choice.js";
 import type {
+  ChooseArticleTypeInput,
   ChooseCategoryInput,
   GenerateArticleInput,
   GenerateDistributionCopyInput,
@@ -100,6 +102,10 @@ Não use markdown nem texto fora do JSON.`;
 
     async chooseCategory(input: ChooseCategoryInput) {
       return chooseCategoryWith(input, async (system, user) => textFromResponse(await generateContent(apiKey, model, system, [{ text: user }])));
+    },
+
+    async chooseArticleType(input: ChooseArticleTypeInput) {
+      return chooseArticleTypeWith(input, async (system, user) => textFromResponse(await generateContent(apiKey, model, system, [{ text: user }])));
     },
   };
 }

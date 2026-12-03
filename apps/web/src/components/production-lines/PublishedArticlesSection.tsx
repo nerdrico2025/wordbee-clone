@@ -1,13 +1,17 @@
 import { CheckCircle2, ExternalLink } from "lucide-react";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card";
 import type { LineArticleSummary } from "@/lib/production-line-types";
+import { ARTICLE_TYPE_OPTIONS } from "@/lib/article-type-options";
+
+const TYPE_LABELS: Record<string, string> = Object.fromEntries(ARTICLE_TYPE_OPTIONS.map((t) => [t.value, t.label]));
 
 function formatDateTime(iso: string | null): string {
   if (!iso) return "—";
   return new Date(iso).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
-export function PublishedArticlesSection({ articles }: { articles: LineArticleSummary[] }) {
+/** `showTipo`: linha com tipo automático mostra o tipo escolhido de cada artigo. */
+export function PublishedArticlesSection({ articles, showTipo = false }: { articles: LineArticleSummary[]; showTipo?: boolean }) {
   return (
     <Card>
       <CardHeader>
@@ -24,7 +28,9 @@ export function PublishedArticlesSection({ articles }: { articles: LineArticleSu
                   <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
                   <div className="min-w-0">
                     <p className="truncate text-sm font-medium text-zinc-900 dark:text-white">{a.titulo}</p>
-                    <p className="text-xs text-zinc-400">Publicado em {formatDateTime(a.publishedAt)}</p>
+                    <p className="text-xs text-zinc-400">
+                      {showTipo && `${TYPE_LABELS[a.tipo] ?? a.tipo} · `}Publicado em {formatDateTime(a.publishedAt)}
+                    </p>
                   </div>
                 </div>
                 {a.wpUrl && (

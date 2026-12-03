@@ -6,6 +6,7 @@ const generateImage = vi.fn();
 const uploadMedia = vi.fn();
 const createPost = vi.fn();
 const chooseCategory = vi.fn();
+const chooseArticleType = vi.fn();
 const listCategories = vi.fn();
 
 const storageRead = vi.fn();
@@ -14,7 +15,7 @@ vi.mock("@wordbee/shared", async () => {
   const actual = await vi.importActual<typeof import("@wordbee/shared")>("@wordbee/shared");
   return {
     ...actual,
-    createTextProvider: vi.fn(() => ({ generateTitles, generateArticle, chooseCategory })),
+    createTextProvider: vi.fn(() => ({ generateTitles, generateArticle, chooseCategory, chooseArticleType })),
     createImageProvider: vi.fn(() => ({ generateImage })),
     uploadMedia,
     createPost,
@@ -52,6 +53,7 @@ const BASE_LINE = {
   nome: "Linha de teste",
   categoriaWpId: null as number | null,
   categoriaAutomatica: false,
+  tipoAutomatico: false,
   iaTexto: "GEMINI",
   iaImagem: "GEMINI",
   tipoArtigo: "TUTORIAL",
@@ -584,4 +586,176 @@ describe("runProductionLine — linha diária (1440 min)", () => {
     const final = db.productionLine.update.mock.calls.at(-1)![0] as { data: { nextRunAt: Date } };
     expect(final.data.nextRunAt.getTime()).toBe(anterior.getTime() + 3 * 24 * 60 * 60_000);
   }, 15_000);
+});
+
+describe("runProductionLine — tipo de artigo automático", () => {
+  function setUpArticle(overrides: Record<string, unknown> = {}) {
+    db.article.findUnique.mockResolvedValue(null);
+    db.article.create.mockImplementation(async ({ data }: { data: { tipo: string } }) => ({ id: "article-tipo", tipo: data.tipo }));
+    // O artigo relido traz o tipo gravado na criação.
+    db.article.findUniqueOrThrow.mockImplementation(async () => ({
+      id: "article-tipo",
+      contentHtml: null,
+      excerpt: null,
+      slug: null,
+      titulo: "T",
+      wpMediaId: 42,
+      categoriaWpId: null,
+      tipo: (db.article.create.mock.calls.at(-1)?.[0] as { data: { tipo: string } } | undefined)?.data.tipo,
+      ...overrides,
+    }));
+    generateArticle.mockResolvedValue({ contentHtml: "<p>ok</p>", excerpt: "resumo", slug: "t", metaTitle: "" });
+    createPost.mockResolvedValue({ id: 99, link: "https://blog.test/post" });
+  }
+
+  it("escolha válida: tema → tipo → título → conteúdo, grava no artigo e registra tipo_escolhido", async () => {
+    db.productionLine.findUnique.mockResolvedValue({ ...BASE_LINE, tipoAutomatico: true, tipoArtigo: "GUIA_COMPLETO", promptCustomizado: "Seja prático." });
+    db.titleQueueItem.findFirst.mockResolvedValue(null);
+    db.article.findMany.mockResolvedValue([{ tipo: "FAQ", createdAt: new Date("2026-12-01") }]);
+    chooseArticleType.mockResolvedValue("LISTICLE");
+    setUpArticle();
+    const events: { event: string; detail?: string }[] = [];
+
+    await runProductionLine(fakeRedis as never, "line-1", (l) => events.push(l));
+
+    expect(chooseArticleType).toHaveBeenCalledWith({ tema: "Tema A", tiposRecentes: ["FAQ"], promptCustomizado: "Seja prático." });
+    expect(chooseArticleType.mock.invocationCallOrder[0]!).toBeLessThan(generateTitles.mock.invocationCallOrder[0]!);
+    expect(generateTitles.mock.calls[0]![0]).toEqual(expect.objectContaining({ tipo: "LISTICLE", tema: "Tema A" }));
+    expect(db.article.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ tipo: "LISTICLE" }) }));
+    expect(generateArticle).toHaveBeenCalledWith(expect.objectContaining({ tipo: "LISTICLE" }));
+    expect(events).toContainEqual({ lineId: "line-1", event: "tipo_escolhido", detail: "LISTICLE" });
+    expect(events.map((e) => e.event)).toContain("publicado");
+  });
+
+  it("tipo fora da lista: não gera título nem artigo e conta falha da linha", async () => {
+    db.productionLine.findUnique.mockResolvedValue({ ...BASE_LINE, tipoAutomatico: true });
+    db.titleQueueItem.findFirst.mockResolvedValue(null);
+    const { chooseArticleTypeWith } = shared;
+    chooseArticleType.mockImplementation((input) => chooseArticleTypeWith(input, async () => "NOTICIAS"));
+    const events: { event: string; detail?: string }[] = [];
+
+    await runProductionLine(fakeRedis as never, "line-1", (l) => events.push(l));
+
+    expect(generateTitles).not.toHaveBeenCalled();
+    expect(db.article.create).not.toHaveBeenCalled();
+    expect(events).toContainEqual(
+      expect.objectContaining({ event: "falha_tipo", detail: 'A IA escolheu o tipo "NOTICIAS", que não é permitido no tipo automático.' })
+    );
+    expect(db.productionLine.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ consecutiveFailures: 1 }) }));
+  });
+
+  it("rate limit na escolha do tipo segue o tratamento do título (ADIAR, sem contar falha)", async () => {
+    db.productionLine.findUnique.mockResolvedValue({ ...BASE_LINE, tipoAutomatico: true });
+    db.titleQueueItem.findFirst.mockResolvedValue(null);
+    chooseArticleType.mockRejectedValue(new AiProviderError("rate_limit", "gemini"));
+
+    await runProductionLine(fakeRedis as never, "line-1", noopLog);
+
+    expect(generateTitles).not.toHaveBeenCalled();
+    const finalUpdate = db.productionLine.update.mock.calls.at(-1)![0] as { data: Record<string, unknown> };
+    expect(finalUpdate.data.consecutiveFailures).toBeUndefined();
+    expect(finalUpdate.data.nextRunAt).toBeInstanceOf(Date);
+  });
+
+  it("linha com tipo fixo: inalterada (não chama a IA para tipo; título, artigo e fila usam o tipo da linha)", async () => {
+    db.productionLine.findUnique.mockResolvedValue({ ...BASE_LINE, tipoArtigo: "RECEITA" });
+    db.titleQueueItem.findFirst.mockResolvedValue(null);
+    setUpArticle();
+
+    await runProductionLine(fakeRedis as never, "line-1", noopLog);
+
+    expect(chooseArticleType).not.toHaveBeenCalled();
+    expect(generateTitles).toHaveBeenCalledWith(expect.objectContaining({ tipo: "RECEITA" }));
+    expect(generateArticle).toHaveBeenCalledWith(expect.objectContaining({ tipo: "RECEITA" }));
+    expect(db.titleQueueItem.create).toHaveBeenCalledWith({ data: expect.objectContaining({ tipo: null }) });
+  });
+
+  it("tipo da fila preservado do título até o conteúdo, sem escolher de novo", async () => {
+    db.productionLine.findUnique.mockResolvedValue({ ...BASE_LINE, tipoAutomatico: true });
+    db.titleQueueItem.findFirst.mockResolvedValue({ id: "title-1", titulo: "10 perguntas sobre X", tema: "Tema B", tipo: "FAQ", previstoPara: new Date() });
+    db.titleQueueItem.count.mockResolvedValue(3);
+    setUpArticle();
+
+    await runProductionLine(fakeRedis as never, "line-1", noopLog);
+
+    expect(chooseArticleType).not.toHaveBeenCalled();
+    expect(generateTitles).not.toHaveBeenCalled();
+    expect(db.article.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ tipo: "FAQ", tema: "Tema B" }) }));
+    expect(generateArticle).toHaveBeenCalledWith(expect.objectContaining({ tipo: "FAQ", tema: "Tema B", titulo: "10 perguntas sobre X" }));
+  });
+
+  it("item antigo da fila sem tipo em linha automática: escolhe na hora", async () => {
+    db.productionLine.findUnique.mockResolvedValue({ ...BASE_LINE, tipoAutomatico: true });
+    db.titleQueueItem.findFirst.mockResolvedValue({ id: "title-2", titulo: "Antigo", tema: null, tipo: null, previstoPara: new Date() });
+    db.titleQueueItem.count.mockResolvedValue(3);
+    chooseArticleType.mockResolvedValue("TUTORIAL");
+    setUpArticle();
+
+    await runProductionLine(fakeRedis as never, "line-1", noopLog);
+
+    expect(chooseArticleType).toHaveBeenCalledTimes(1);
+    expect(generateArticle).toHaveBeenCalledWith(expect.objectContaining({ tipo: "TUTORIAL", titulo: "Antigo" }));
+  });
+
+  it("nova tentativa no mesmo tick reaproveita o tipo gravado (escolhe uma vez só)", async () => {
+    db.productionLine.findUnique.mockResolvedValue({ ...BASE_LINE, tipoAutomatico: true });
+    db.titleQueueItem.findFirst.mockResolvedValue(null);
+    db.titleQueueItem.count.mockResolvedValue(3);
+    chooseArticleType.mockResolvedValue("COMPARATIVO");
+    setUpArticle();
+    generateArticle
+      .mockRejectedValueOnce(new Error("erro transitório"))
+      .mockResolvedValue({ contentHtml: "<p>ok</p>", excerpt: "resumo", slug: "t", metaTitle: "" });
+
+    await runProductionLine(fakeRedis as never, "line-1", noopLog);
+
+    expect(chooseArticleType).toHaveBeenCalledTimes(1);
+    expect(generateArticle).toHaveBeenCalledTimes(2);
+    for (const call of generateArticle.mock.calls) expect(call[0]).toEqual(expect.objectContaining({ tipo: "COMPARATIVO" }));
+  }, 15_000);
+
+  it("artigo existente com FALHA usa o tipo gravado nele no conteúdo", async () => {
+    db.productionLine.findUnique.mockResolvedValue({ ...BASE_LINE, tipoAutomatico: true });
+    db.titleQueueItem.findFirst.mockResolvedValue({ id: "title-3", titulo: "T", tema: "Tema A", tipo: "FAQ", previstoPara: new Date() });
+    db.titleQueueItem.count.mockResolvedValue(3);
+    setUpArticle({ tipo: "CURIOSIDADES" });
+    db.article.findUnique.mockResolvedValue({ id: "article-tipo", status: "FALHA", tipo: "CURIOSIDADES" });
+
+    await runProductionLine(fakeRedis as never, "line-1", noopLog);
+
+    expect(db.article.create).not.toHaveBeenCalled();
+    expect(chooseArticleType).not.toHaveBeenCalled();
+    expect(generateArticle).toHaveBeenCalledWith(expect.objectContaining({ tipo: "CURIOSIDADES" }));
+  });
+
+  it("reposição da fila em linha automática escolhe o tipo antes do título e grava no item", async () => {
+    db.productionLine.findUnique.mockResolvedValue({ ...BASE_LINE, tipoAutomatico: true });
+    db.titleQueueItem.findFirst.mockResolvedValue({ id: "title-4", titulo: "Da fila", tema: "Tema A", tipo: "FAQ", previstoPara: new Date() });
+    chooseArticleType.mockResolvedValue("PASSO_A_PASSO");
+    setUpArticle();
+
+    await runProductionLine(fakeRedis as never, "line-1", noopLog);
+
+    expect(chooseArticleType).toHaveBeenCalledTimes(1);
+    expect(generateTitles).toHaveBeenCalledWith(expect.objectContaining({ tipo: "PASSO_A_PASSO" }));
+    expect(db.titleQueueItem.create).toHaveBeenCalledWith({ data: expect.objectContaining({ tipo: "PASSO_A_PASSO", status: "NA_FILA" }) });
+  });
+
+  it("combinado com categoria automática: escolhe tipo e categoria, publica com os dois", async () => {
+    db.productionLine.findUnique.mockResolvedValue({ ...BASE_LINE, tipoAutomatico: true, categoriaAutomatica: true });
+    db.titleQueueItem.findFirst.mockResolvedValue(null);
+    db.titleQueueItem.count.mockResolvedValue(3);
+    chooseArticleType.mockResolvedValue("FAQ");
+    listCategories.mockResolvedValue([{ id: 7, name: "Receitas" }, { id: 9, name: "Viagens" }]);
+    chooseCategory.mockResolvedValue({ id: 9, name: "Viagens" });
+    setUpArticle();
+    const events: string[] = [];
+
+    await runProductionLine(fakeRedis as never, "line-1", (l) => events.push(l.event));
+
+    expect(generateArticle).toHaveBeenCalledWith(expect.objectContaining({ tipo: "FAQ" }));
+    expect(createPost).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ categoryId: 9 }));
+    expect(events.indexOf("tipo_escolhido")).toBeLessThan(events.indexOf("categoria_escolhida"));
+    expect(events.indexOf("categoria_escolhida")).toBeLessThan(events.indexOf("publicado"));
+  });
 });

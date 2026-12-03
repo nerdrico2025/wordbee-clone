@@ -32,6 +32,7 @@ export default async function LinhasDeProducaoPage() {
         status: l.status,
         wpSite: l.wpSite,
         tipoArtigo: l.tipoArtigo,
+        tipoAutomatico: l.tipoAutomatico,
         iaTexto: l.iaTexto,
         iaImagem: l.iaImagem,
         intervaloMin: l.intervaloMin,

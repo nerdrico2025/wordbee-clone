@@ -1,7 +1,15 @@
 import "server-only";
 import { prisma } from "@wordbee/db";
 import type { AiProviderName, ArticleTypeSlug } from "@wordbee/shared";
-import { createTextProvider, resolveModelId, getStorageDriver, AiProviderError, pickLeastRecentlyUsedTema } from "@wordbee/shared";
+import {
+  createTextProvider,
+  resolveModelId,
+  getStorageDriver,
+  AiProviderError,
+  pickLeastRecentlyUsedTema,
+  recentArticleTypes,
+  AUTO_ARTICLE_TYPE_FALLBACK,
+} from "@wordbee/shared";
 import { getDecryptedApiKey } from "@/lib/api-keys";
 import { getAiModelSettings } from "@/lib/ai-model-settings";
 
@@ -48,7 +56,9 @@ export interface CreateProductionLineInput {
   categoriaAutomatica?: boolean;
   iaTexto: AiProviderName;
   iaImagem: AiProviderName;
-  tipoArtigo: ArticleTypeSlug;
+  /** Obrigatório quando tipoAutomatico não é true. */
+  tipoArtigo?: ArticleTypeSlug;
+  tipoAutomatico?: boolean;
   temas: string[];
   intervaloMin: number;
   maxArtigos?: number;
@@ -65,6 +75,10 @@ export interface CreateProductionLineInput {
 const WP_SITE_INCLUDE = { wpSite: { select: { nome: true } } } as const;
 
 export async function createProductionLine(userId: string, input: CreateProductionLineInput) {
+  // Linha automática: tipo_artigo (obrigatório no banco) recebe só a reserva.
+  const tipoArtigo = input.tipoAutomatico ? AUTO_ARTICLE_TYPE_FALLBACK : input.tipoArtigo;
+  if (!tipoArtigo) throw new Error("Selecione o tipo de artigo.");
+
   const line = await prisma.productionLine.create({
     data: {
       userId,
@@ -76,7 +90,8 @@ export async function createProductionLine(userId: string, input: CreateProducti
       categoriaWpNome: input.categoriaAutomatica ? null : input.categoriaWpNome,
       iaTexto: input.iaTexto,
       iaImagem: input.iaImagem,
-      tipoArtigo: input.tipoArtigo,
+      tipoArtigo,
+      tipoAutomatico: input.tipoAutomatico ?? false,
       temas: input.temas,
       intervaloMin: input.intervaloMin,
       maxArtigos: input.maxArtigos,
@@ -141,6 +156,20 @@ async function getTemaUsos(lineId: string) {
   return [...fila, ...artigos].map((g) => ({ tema: g.tema, at: g._max?.createdAt ?? null }));
 }
 
+/** Mesma regra do worker (`chooseTipo` em line-pipeline.ts): últimos 3 entre artigos e itens na fila. */
+async function getRecentTipos(lineId: string): Promise<ArticleTypeSlug[]> {
+  const [artigos, fila] = await Promise.all([
+    prisma.article.findMany({ where: { lineId }, orderBy: { createdAt: "desc" }, take: 3, select: { tipo: true, createdAt: true } }),
+    prisma.titleQueueItem.findMany({
+      where: { lineId, status: "NA_FILA", tipo: { not: null } },
+      orderBy: { createdAt: "desc" },
+      take: 3,
+      select: { tipo: true, createdAt: true },
+    }),
+  ]);
+  return recentArticleTypes([...artigos, ...fila] as { tipo: ArticleTypeSlug | null; createdAt: Date }[]);
+}
+
 export async function generateTitlesForLine(userId: string, lineId: string, quantidade = 3): Promise<void> {
   const line = await prisma.productionLine.findFirst({ where: { id: lineId, userId } });
   if (!line) throw new Error("Linha não encontrada.");
@@ -163,25 +192,38 @@ export async function generateTitlesForLine(userId: string, lineId: string, quan
   const startOffset = existingQueue.length > 0 ? 1 : 0;
 
   const usos = await getTemaUsos(lineId);
-  const novosTitulos: { titulo: string; tema: string }[] = [];
+  // Tipo automático: tipos recentes da linha (artigos + fila), atualizados a
+  // cada título do lote para o próximo variar também.
+  const tiposRecentes = line.tipoAutomatico ? await getRecentTipos(lineId) : [];
+  const novosTitulos: { titulo: string; tema: string; tipo: ArticleTypeSlug | null }[] = [];
   for (let i = 0; i < quantidade; i++) {
     const tema = pickLeastRecentlyUsedTema(line.temas, usos);
     // Conta já este uso, para o próximo título do lote pegar outro tema.
     usos.push({ tema, at: new Date() });
+    // Ordem: tema → tipo → título.
+    let tipo: ArticleTypeSlug | null = null;
+    if (line.tipoAutomatico) {
+      tipo = await provider.chooseArticleType({
+        tema,
+        tiposRecentes: tiposRecentes.slice(0, 3),
+        promptCustomizado: line.promptCustomizado ?? undefined,
+      });
+      tiposRecentes.unshift(tipo);
+    }
     const sugestoes = await provider.generateTitles({
-      tipo: line.tipoArtigo as ArticleTypeSlug,
+      tipo: tipo ?? (line.tipoArtigo as ArticleTypeSlug),
       tema,
       quantidade: 1,
       titulosExistentes: [...titulosExistentes, ...novosTitulos.map((n) => n.titulo)],
     });
     const titulo = sugestoes[0];
-    if (titulo) novosTitulos.push({ titulo, tema });
+    if (titulo) novosTitulos.push({ titulo, tema, tipo });
   }
 
   await prisma.$transaction(
-    novosTitulos.map(({ titulo, tema }, index) => {
+    novosTitulos.map(({ titulo, tema, tipo }, index) => {
       const previstoPara = new Date(previstoBase.getTime() + (index + startOffset) * line.intervaloMin * 60_000);
-      return prisma.titleQueueItem.create({ data: { lineId, titulo, tema, previstoPara, status: "NA_FILA" } });
+      return prisma.titleQueueItem.create({ data: { lineId, titulo, tema, tipo, previstoPara, status: "NA_FILA" } });
     })
   );
 }

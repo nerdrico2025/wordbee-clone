@@ -57,7 +57,7 @@ export function LineDetailClient({ initial, activeModels }: { initial: Productio
               <Globe className="h-4 w-4" /> {line.wpSite?.nome ?? "—"}
             </span>
             <span className="flex items-center gap-1">
-              <Layers className="h-4 w-4" /> {TYPE_LABELS[line.tipoArtigo] ?? line.tipoArtigo}
+              <Layers className="h-4 w-4" /> {line.tipoAutomatico ? "Tipo automático" : (TYPE_LABELS[line.tipoArtigo] ?? line.tipoArtigo)}
             </span>
             <span className="flex items-center gap-1">
               <Clock className="h-4 w-4" /> {formatInterval(line.intervaloMin)}
@@ -79,8 +79,8 @@ export function LineDetailClient({ initial, activeModels }: { initial: Productio
 
       <div className="flex flex-col gap-6">
         <ReferenceImagesSection lineId={line.id} images={line.referenceImages} onChange={(referenceImages) => setLine({ ...line, referenceImages })} />
-        <TitleQueueSection lineId={line.id} items={line.titleQueue} onChange={(titleQueue) => setLine({ ...line, titleQueue })} />
-        <PublishedArticlesSection articles={line.articles} />
+        <TitleQueueSection lineId={line.id} showTipo={line.tipoAutomatico} items={line.titleQueue} onChange={(titleQueue) => setLine({ ...line, titleQueue })} />
+        <PublishedArticlesSection articles={line.articles} showTipo={line.tipoAutomatico} />
       </div>
     </div>
   );

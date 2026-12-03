@@ -89,7 +89,7 @@ export function LineCard({
             <Globe className="h-3.5 w-3.5" /> {line.wpSite?.nome ?? "—"}
           </span>
           <span className="flex items-center gap-1">
-            <Layers className="h-3.5 w-3.5" /> {TYPE_LABELS[line.tipoArtigo] ?? line.tipoArtigo}
+            <Layers className="h-3.5 w-3.5" /> {line.tipoAutomatico ? "Tipo automático" : (TYPE_LABELS[line.tipoArtigo] ?? line.tipoArtigo)}
           </span>
           <span className="flex items-center gap-1">
             <Clock className="h-3.5 w-3.5" /> {formatInterval(line.intervaloMin)}

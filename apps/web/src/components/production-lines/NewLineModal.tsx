@@ -26,6 +26,8 @@ interface Props {
 
 /** Valor do select de categoria para "Automática (a IA escolhe)". */
 const CATEGORIA_AUTOMATICA = "auto";
+/** Valor do select de tipo para "Automático (a IA escolhe)". */
+const TIPO_AUTOMATICO = "AUTO";
 
 export function NewLineModal({ open, onOpenChange, sites, textProviders, imageProviders, onCreated }: Props) {
   const { toast } = useToast();
@@ -36,7 +38,7 @@ export function NewLineModal({ open, onOpenChange, sites, textProviders, imagePr
   const [categoriaWpId, setCategoriaWpId] = useState("");
   const [iaTexto, setIaTexto] = useState(textProviders[0]?.provider ?? "OPENAI");
   const [iaImagem, setIaImagem] = useState(imageProviders[0]?.provider ?? "OPENAI");
-  const [tipoArtigo, setTipoArtigo] = useState<ArticleTypeValue>("TUTORIAL");
+  const [tipoArtigo, setTipoArtigo] = useState<ArticleTypeValue | typeof TIPO_AUTOMATICO>("TUTORIAL");
   const [temasRaw, setTemasRaw] = useState("");
   const [intervaloMin, setIntervaloMin] = useState(60);
   const [maxArtigos, setMaxArtigos] = useState("");
@@ -114,7 +116,7 @@ export function NewLineModal({ open, onOpenChange, sites, textProviders, imagePr
               }),
           iaTexto,
           iaImagem,
-          tipoArtigo,
+          ...(tipoArtigo === TIPO_AUTOMATICO ? { tipoAutomatico: true } : { tipoArtigo }),
           temas,
           intervaloMin,
           maxArtigos: maxArtigos ? Number(maxArtigos) : undefined,
@@ -214,13 +216,24 @@ export function NewLineModal({ open, onOpenChange, sites, textProviders, imagePr
           <p className="text-xs text-zinc-400 sm:col-span-2">{NOTA_MODELO}</p>
         </div>
 
-        <Select label="Tipo de artigo *" value={tipoArtigo} onChange={(e) => setTipoArtigo(e.target.value as ArticleTypeValue)} required>
-          {ARTICLE_TYPE_OPTIONS.map((t) => (
-            <option key={t.value} value={t.value}>
-              {t.label}
-            </option>
-          ))}
-        </Select>
+        <div className="flex flex-col gap-1.5">
+          <Select
+            label="Tipo de artigo *"
+            value={tipoArtigo}
+            onChange={(e) => setTipoArtigo(e.target.value as ArticleTypeValue | typeof TIPO_AUTOMATICO)}
+            required
+          >
+            <option value={TIPO_AUTOMATICO}>Automático (a IA escolhe)</option>
+            {ARTICLE_TYPE_OPTIONS.map((t) => (
+              <option key={t.value} value={t.value}>
+                {t.label}
+              </option>
+            ))}
+          </Select>
+          {tipoArtigo === TIPO_AUTOMATICO && (
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">A cada artigo, a IA escolhe o formato que mais combina com o tema.</p>
+          )}
+        </div>
 
         <Input
           label="Tema / Nicho *"

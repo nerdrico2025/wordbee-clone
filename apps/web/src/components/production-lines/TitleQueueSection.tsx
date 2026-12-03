@@ -7,6 +7,9 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { useToast } from "@/components/ui/Toast";
 import type { TitleQueueItemSummary } from "@/lib/production-line-types";
+import { ARTICLE_TYPE_OPTIONS } from "@/lib/article-type-options";
+
+const TYPE_LABELS: Record<string, string> = Object.fromEntries(ARTICLE_TYPE_OPTIONS.map((t) => [t.value, t.label]));
 
 function formatDateTime(iso: string): string {
   return new Date(iso).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" });
@@ -16,8 +19,11 @@ export function TitleQueueSection({
   lineId,
   items,
   onChange,
+  showTipo = false,
 }: {
   lineId: string;
+  /** Linha com tipo automático: mostra o tipo escolhido de cada título. */
+  showTipo?: boolean;
   items: TitleQueueItemSummary[];
   onChange: (items: TitleQueueItemSummary[]) => void;
 }) {
@@ -106,7 +112,12 @@ export function TitleQueueSection({
                   </div>
                 ) : (
                   <button onClick={() => startEdit(item)} className="flex flex-1 items-center justify-between gap-2 text-left group">
-                    <span className="text-sm text-zinc-800 dark:text-zinc-100">{item.titulo}</span>
+                    <span className="text-sm text-zinc-800 dark:text-zinc-100">
+                      {item.titulo}
+                      {showTipo && (
+                        <span className="ml-2 text-xs text-zinc-400">{item.tipo ? (TYPE_LABELS[item.tipo] ?? item.tipo) : "tipo a definir"}</span>
+                      )}
+                    </span>
                     <span className="flex shrink-0 items-center gap-1 text-xs text-zinc-400 opacity-0 group-hover:opacity-100">
                       <Pencil className="h-3 w-3" /> Previsto: {formatDateTime(item.previstoPara)}
                     </span>
