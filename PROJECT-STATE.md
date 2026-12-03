@@ -202,7 +202,7 @@ Schema completo em `packages/db/prisma/schema.prisma`. Comentário no topo do ar
 | `20260831180000_add_distribuicao_trilho_assistido` | 2026-08-31 18:00 | Distribuição: trilho assistido (grupos parceiros, perfis, fila manual) |
 | `20261125120000_add_ai_model_settings` | 2026-11-25 12:00 | Tabela `ai_model_settings` + `articles.modelo_texto`/`modelo_imagem` (aditiva) — aplicada em produção |
 | `20261126120000_add_ai_model_names` | 2026-11-26 12:00 | `ai_model_settings.text_model_name`/`image_model_name` (nullable, aditiva, idempotente) — aplicada em produção em 2026-11-26 |
-| `20261203120000_add_categoria_automatica` | 2026-12-03 12:00 | `production_lines.categoria_automatica` (default false) + `title_queue.tema` (nullable), aditiva e idempotente — **aplicar em produção antes do deploy** |
+| `20261203120000_add_categoria_automatica` | 2026-12-03 12:00 | `production_lines.categoria_automatica` (default false) + `title_queue.tema` (nullable), aditiva e idempotente — aplicada em produção em 2026-12-03 (`migrate status`: "Database schema is up to date") |
 
 **Estado em 2026-11-26, confirmado por `prisma migrate status` contra o Postgres de produção do VPS** (a partir da máquina de desenvolvimento): as **11 migrations do repositório estão aplicadas** ("Database schema is up to date!"). Antes do deploy, o status mostrava 10 de 11, com `20261125120000_add_ai_model_settings` já aplicada e só `20261126120000_add_ai_model_names` pendente. Essa última foi aplicada com `prisma migrate deploy`, sem erro, antes do deploy do código que a usa (seção 9.1). Isso vale para o instante da checagem: o processo de deploy não garante nada automaticamente.
 
