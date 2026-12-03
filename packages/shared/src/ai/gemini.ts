@@ -6,7 +6,9 @@ import { buildDistributionCopySystemPrompt, buildDistributionCopyUserPrompt } fr
 import { ARTICLE_TYPE_PROMPTS } from "../prompts/article-types/index.js";
 import { slugify } from "../slugify.js";
 import { parseDistributionCopyResponse } from "./distribution-copy.js";
+import { chooseCategoryWith } from "./category-choice.js";
 import type {
+  ChooseCategoryInput,
   GenerateArticleInput,
   GenerateDistributionCopyInput,
   GenerateImageInput,
@@ -94,6 +96,10 @@ Não use markdown nem texto fora do JSON.`;
         { text: buildDistributionCopyUserPrompt(input) },
       ]);
       return parseDistributionCopyResponse(textFromResponse(json), PROVIDER);
+    },
+
+    async chooseCategory(input: ChooseCategoryInput) {
+      return chooseCategoryWith(input, async (system, user) => textFromResponse(await generateContent(apiKey, model, system, [{ text: user }])));
     },
   };
 }

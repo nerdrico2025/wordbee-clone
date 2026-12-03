@@ -61,3 +61,4 @@ export * from "./models.js";
 export * from "./registry.js";
 export * from "./model-display.js";
 export * from "./openrouter-catalog.js";
+export * from "./category-choice.js";

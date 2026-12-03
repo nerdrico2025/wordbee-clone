@@ -5,6 +5,8 @@ const generateArticle = vi.fn();
 const generateImage = vi.fn();
 const uploadMedia = vi.fn();
 const createPost = vi.fn();
+const chooseCategory = vi.fn();
+const listCategories = vi.fn();
 
 const storageRead = vi.fn();
 
@@ -12,10 +14,11 @@ vi.mock("@wordbee/shared", async () => {
   const actual = await vi.importActual<typeof import("@wordbee/shared")>("@wordbee/shared");
   return {
     ...actual,
-    createTextProvider: vi.fn(() => ({ generateTitles, generateArticle })),
+    createTextProvider: vi.fn(() => ({ generateTitles, generateArticle, chooseCategory })),
     createImageProvider: vi.fn(() => ({ generateImage })),
     uploadMedia,
     createPost,
+    listCategories,
     getStorageDriver: vi.fn(() => ({ read: storageRead, save: vi.fn(), delete: vi.fn(), publicUrl: vi.fn() })),
   };
 });
@@ -29,8 +32,8 @@ vi.mock("./wp-sites.js", () => ({
 
 const db = {
   productionLine: { findUnique: vi.fn(), update: vi.fn() },
-  titleQueueItem: { findFirst: vi.fn(), update: vi.fn(), create: vi.fn(), count: vi.fn(), findMany: vi.fn() },
-  article: { findUnique: vi.fn(), create: vi.fn(), findUniqueOrThrow: vi.fn(), update: vi.fn(), findMany: vi.fn() },
+  titleQueueItem: { findFirst: vi.fn(), update: vi.fn(), create: vi.fn(), count: vi.fn(), findMany: vi.fn(), groupBy: vi.fn() },
+  article: { findUnique: vi.fn(), create: vi.fn(), findUniqueOrThrow: vi.fn(), update: vi.fn(), findMany: vi.fn(), groupBy: vi.fn() },
   lineReferenceImage: { findMany: vi.fn() },
   aiModelSettings: { findUnique: vi.fn() },
 };
@@ -47,7 +50,8 @@ const BASE_LINE = {
   userId: "user-1",
   wpSiteId: "site-1",
   nome: "Linha de teste",
-  categoriaWpId: null,
+  categoriaWpId: null as number | null,
+  categoriaAutomatica: false,
   iaTexto: "GEMINI",
   iaImagem: "GEMINI",
   tipoArtigo: "TUTORIAL",
@@ -78,6 +82,8 @@ beforeEach(() => {
   db.titleQueueItem.count.mockResolvedValue(0);
   db.titleQueueItem.findMany.mockResolvedValue([]);
   db.article.findMany.mockResolvedValue([]);
+  db.titleQueueItem.groupBy.mockResolvedValue([]);
+  db.article.groupBy.mockResolvedValue([]);
   db.lineReferenceImage.findMany.mockResolvedValue([]);
   generateTitles.mockResolvedValue(["Título gerado pela IA"]);
 });
@@ -368,4 +374,214 @@ describe("runProductionLine — modelo de IA configurável pelo painel", () => {
     expect(modelId).not.toBe("t/x");
     expect(modelId).toBe(shared.resolveModelId("text", "GEMINI"));
   });
+});
+
+describe("runProductionLine — categoria automática", () => {
+  const CATEGORIAS = [
+    { id: 1, name: "Sem categoria" },
+    { id: 7, name: "Receitas" },
+    { id: 9, name: "Viagens" },
+  ];
+
+  function setUpReadyArticle(overrides: Record<string, unknown> = {}) {
+    db.titleQueueItem.findFirst.mockResolvedValue(null);
+    db.article.findUnique.mockResolvedValue(null);
+    db.article.create.mockResolvedValue({ id: "article-cat" });
+    db.article.findUniqueOrThrow.mockResolvedValue({
+      id: "article-cat",
+      contentHtml: "<p>pronto</p>",
+      excerpt: "resumo",
+      slug: "titulo",
+      titulo: "Bolo de cenoura fofinho",
+      wpMediaId: 42,
+      categoriaWpId: null,
+      ...overrides,
+    });
+    createPost.mockResolvedValue({ id: 99, link: "https://blog.test/post" });
+    listCategories.mockResolvedValue(CATEGORIAS);
+  }
+
+  it("escolha válida: busca as categorias do site, grava no artigo, publica nela e registra categoria_escolhida", async () => {
+    db.productionLine.findUnique.mockResolvedValue({ ...BASE_LINE, categoriaAutomatica: true });
+    setUpReadyArticle();
+    chooseCategory.mockResolvedValue({ id: 7, name: "Receitas" });
+    const events: { event: string; detail?: string }[] = [];
+
+    await runProductionLine(fakeRedis as never, "line-1", (l) => events.push(l));
+
+    expect(listCategories).toHaveBeenCalledTimes(1);
+    expect(chooseCategory).toHaveBeenCalledWith(
+      expect.objectContaining({ titulo: "Bolo de cenoura fofinho", excerpt: "resumo", categorias: CATEGORIAS })
+    );
+    expect(db.article.update).toHaveBeenCalledWith({ where: { id: "article-cat" }, data: { categoriaWpId: 7 } });
+    expect(createPost).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ categoryId: 7 }));
+    expect(events).toContainEqual(expect.objectContaining({ event: "categoria_escolhida", detail: "Receitas" }));
+    expect(events.at(-1)?.event).not.toBe("categoria_escolhida");
+    expect(events.map((e) => e.event)).toContain("publicado");
+  });
+
+  it("ID fora da lista: não publica, marca o artigo como FALHA e conta falha da linha", async () => {
+    db.productionLine.findUnique.mockResolvedValue({ ...BASE_LINE, categoriaAutomatica: true });
+    setUpReadyArticle();
+    // Usa a implementação real do shared: o provedor "responde" 999.
+    const { chooseCategoryWith } = shared;
+    chooseCategory.mockImplementation((input) => chooseCategoryWith(input, async () => "999"));
+
+    await runProductionLine(fakeRedis as never, "line-1", noopLog);
+
+    expect(createPost).not.toHaveBeenCalled();
+    expect(db.article.update).toHaveBeenCalledWith({
+      where: { id: "article-cat" },
+      data: { status: "FALHA", erroMsg: "A IA escolheu a categoria 999, que não está entre as categorias do site." },
+    });
+    expect(db.productionLine.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ consecutiveFailures: 1 }) })
+    );
+  }, 15_000);
+
+  it("rate limit na escolha da categoria segue o tratamento atual (ADIAR, sem contar falha)", async () => {
+    db.productionLine.findUnique.mockResolvedValue({ ...BASE_LINE, categoriaAutomatica: true });
+    setUpReadyArticle();
+    chooseCategory.mockRejectedValue(new AiProviderError("rate_limit", "gemini"));
+
+    await runProductionLine(fakeRedis as never, "line-1", noopLog);
+
+    expect(createPost).not.toHaveBeenCalled();
+    const finalUpdate = db.productionLine.update.mock.calls.at(-1)![0] as { data: Record<string, unknown> };
+    expect(finalUpdate.data.consecutiveFailures).toBeUndefined();
+    expect(finalUpdate.data.nextRunAt).toBeInstanceOf(Date);
+  });
+
+  it("categoria fixa: comportamento inalterado (não lista categorias nem chama a IA)", async () => {
+    db.productionLine.findUnique.mockResolvedValue({ ...BASE_LINE, categoriaWpId: 5 });
+    setUpReadyArticle({ categoriaWpId: 5 });
+
+    await runProductionLine(fakeRedis as never, "line-1", noopLog);
+
+    expect(listCategories).not.toHaveBeenCalled();
+    expect(chooseCategory).not.toHaveBeenCalled();
+    expect(db.article.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ categoriaWpId: 5 }) }));
+    expect(createPost).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ categoryId: 5 }));
+  });
+
+  it("sem categoria: continua publicando sem categoria", async () => {
+    db.productionLine.findUnique.mockResolvedValue({ ...BASE_LINE });
+    setUpReadyArticle();
+
+    await runProductionLine(fakeRedis as never, "line-1", noopLog);
+
+    expect(chooseCategory).not.toHaveBeenCalled();
+    expect(createPost).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ categoryId: undefined }));
+  });
+
+  it("nova tentativa reaproveita a categoria já gravada no artigo, sem escolher de novo", async () => {
+    db.productionLine.findUnique.mockResolvedValue({ ...BASE_LINE, categoriaAutomatica: true });
+    // Artigo da fila que falhou antes (mesma idempotencyKey) e já tem categoria escolhida.
+    db.titleQueueItem.findFirst.mockResolvedValue({ id: "title-9", titulo: "Bolo de cenoura fofinho", tema: "Tema B", previstoPara: new Date() });
+    db.article.findUnique.mockResolvedValue({ id: "article-cat", status: "FALHA" });
+    db.article.findUniqueOrThrow.mockResolvedValue({
+      id: "article-cat",
+      contentHtml: "<p>pronto</p>",
+      excerpt: "resumo",
+      slug: "titulo",
+      titulo: "Bolo de cenoura fofinho",
+      wpMediaId: 42,
+      categoriaWpId: 9,
+    });
+    createPost.mockResolvedValue({ id: 99, link: "https://blog.test/post" });
+
+    await runProductionLine(fakeRedis as never, "line-1", noopLog);
+
+    expect(db.article.create).not.toHaveBeenCalled();
+    expect(listCategories).not.toHaveBeenCalled();
+    expect(chooseCategory).not.toHaveBeenCalled();
+    expect(createPost).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ categoryId: 9 }));
+  });
+
+  it("dentro do mesmo tick, falha depois da escolha não escolhe de novo na tentativa seguinte", async () => {
+    db.productionLine.findUnique.mockResolvedValue({ ...BASE_LINE, categoriaAutomatica: true });
+    setUpReadyArticle();
+    // 1ª leitura: sem categoria; depois da escolha gravada, as releituras já a trazem.
+    db.article.findUniqueOrThrow
+      .mockResolvedValueOnce({ id: "article-cat", contentHtml: "<p>pronto</p>", excerpt: "resumo", slug: "t", titulo: "T", wpMediaId: 42, categoriaWpId: null })
+      .mockResolvedValue({ id: "article-cat", contentHtml: "<p>pronto</p>", excerpt: "resumo", slug: "t", titulo: "T", wpMediaId: 42, categoriaWpId: 7 });
+    chooseCategory.mockResolvedValue({ id: 7, name: "Receitas" });
+    createPost.mockRejectedValueOnce(new Error("WordPress caiu")).mockResolvedValue({ id: 99, link: "https://blog.test/post" });
+
+    await runProductionLine(fakeRedis as never, "line-1", noopLog);
+
+    expect(chooseCategory).toHaveBeenCalledTimes(1);
+    expect(createPost).toHaveBeenCalledTimes(2);
+    expect(createPost).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ categoryId: 7 }));
+  }, 15_000);
+});
+
+describe("runProductionLine — temas", () => {
+  function setUpPublish() {
+    db.article.findUnique.mockResolvedValue(null);
+    db.article.create.mockResolvedValue({ id: "article-t" });
+    db.article.findUniqueOrThrow.mockResolvedValue({ id: "article-t", contentHtml: null, excerpt: null, slug: null, titulo: "T", wpMediaId: 42, categoriaWpId: null });
+    generateArticle.mockResolvedValue({ contentHtml: "<p>ok</p>", excerpt: "r", slug: "t", metaTitle: "" });
+    createPost.mockResolvedValue({ id: 99, link: "https://blog.test/post" });
+  }
+
+  it("título da fila usa o tema gravado no item (não sorteia)", async () => {
+    db.productionLine.findUnique.mockResolvedValue({ ...BASE_LINE, temas: ["Tema A", "Tema B", "Tema C"] });
+    db.titleQueueItem.findFirst.mockResolvedValue({ id: "title-1", titulo: "Da fila", tema: "Tema C", previstoPara: new Date() });
+    setUpPublish();
+
+    await runProductionLine(fakeRedis as never, "line-1", noopLog);
+
+    expect(generateArticle).toHaveBeenCalledWith(expect.objectContaining({ tema: "Tema C", titulo: "Da fila" }));
+    expect(db.article.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ tema: "Tema C" }) }));
+  });
+
+  it("título novo usa o tema usado há mais tempo (fila + artigos) e a reposição da fila grava o tema", async () => {
+    db.productionLine.findUnique.mockResolvedValue({ ...BASE_LINE, temas: ["Tema A", "Tema B", "Tema C"] });
+    db.titleQueueItem.findFirst.mockResolvedValue(null);
+    db.titleQueueItem.groupBy.mockResolvedValue([{ tema: "Tema A", _max: { createdAt: new Date("2026-12-02") } }]);
+    db.article.groupBy.mockResolvedValue([
+      { tema: "Tema B", _max: { createdAt: new Date("2026-11-01") } },
+      { tema: "Tema C", _max: { createdAt: new Date("2026-12-01") } },
+    ]);
+    setUpPublish();
+
+    await runProductionLine(fakeRedis as never, "line-1", noopLog);
+
+    expect(generateTitles.mock.calls[0]![0]).toEqual(expect.objectContaining({ tema: "Tema B" }));
+    expect(db.titleQueueItem.create).toHaveBeenCalledWith({ data: expect.objectContaining({ tema: "Tema B", status: "NA_FILA" }) });
+  });
+});
+
+describe("runProductionLine — linha diária (1440 min)", () => {
+  function setUp(line: Record<string, unknown>) {
+    db.productionLine.findUnique.mockResolvedValue({ ...BASE_LINE, ...line });
+    db.titleQueueItem.findFirst.mockResolvedValue(null);
+    db.titleQueueItem.count.mockResolvedValue(3);
+    db.article.findUnique.mockResolvedValue(null);
+    db.article.create.mockResolvedValue({ id: "article-d" });
+    db.article.findUniqueOrThrow.mockResolvedValue({ id: "article-d", contentHtml: "<p>ok</p>", excerpt: "r", slug: "t", titulo: "T", wpMediaId: 42, categoriaWpId: null });
+  }
+
+  it("após sucesso, o próximo disparo é o nextRunAt anterior + 24h, sem jitter", async () => {
+    const anterior = new Date(Date.now() - 5 * 60_000);
+    setUp({ intervaloMin: 1440, nextRunAt: anterior });
+    createPost.mockResolvedValue({ id: 99, link: "https://blog.test/post" });
+
+    await runProductionLine(fakeRedis as never, "line-1", noopLog);
+
+    const final = db.productionLine.update.mock.calls.at(-1)![0] as { data: { nextRunAt: Date } };
+    expect(final.data.nextRunAt.getTime()).toBe(anterior.getTime() + 24 * 60 * 60_000);
+  });
+
+  it("após falha comum, também ancora em 24h (avançando até ficar no futuro)", async () => {
+    const anterior = new Date(Date.now() - (2 * 24 * 60 + 30) * 60_000); // atrasada 2 dias e meia hora
+    setUp({ intervaloMin: 1440, nextRunAt: anterior });
+    createPost.mockRejectedValue(new Error("WordPress caiu"));
+
+    await runProductionLine(fakeRedis as never, "line-1", noopLog);
+
+    const final = db.productionLine.update.mock.calls.at(-1)![0] as { data: { nextRunAt: Date } };
+    expect(final.data.nextRunAt.getTime()).toBe(anterior.getTime() + 3 * 24 * 60 * 60_000);
+  }, 15_000);
 });

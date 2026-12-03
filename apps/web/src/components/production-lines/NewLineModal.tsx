@@ -24,6 +24,9 @@ interface Props {
   onCreated: (line: ProductionLineSummary) => void;
 }
 
+/** Valor do select de categoria para "Automática (a IA escolhe)". */
+const CATEGORIA_AUTOMATICA = "auto";
+
 export function NewLineModal({ open, onOpenChange, sites, textProviders, imageProviders, onCreated }: Props) {
   const { toast } = useToast();
   const [nome, setNome] = useState("");
@@ -103,8 +106,12 @@ export function NewLineModal({ open, onOpenChange, sites, textProviders, imagePr
         body: JSON.stringify({
           nome,
           wpSiteId,
-          categoriaWpId: categoriaWpId ? Number(categoriaWpId) : undefined,
-          categoriaWpNome: categorias?.find((c) => String(c.id) === categoriaWpId)?.name,
+          ...(categoriaWpId === CATEGORIA_AUTOMATICA
+            ? { categoriaAutomatica: true }
+            : {
+                categoriaWpId: categoriaWpId ? Number(categoriaWpId) : undefined,
+                categoriaWpNome: categorias?.find((c) => String(c.id) === categoriaWpId)?.name,
+              }),
           iaTexto,
           iaImagem,
           tipoArtigo,
@@ -169,14 +176,20 @@ export function NewLineModal({ open, onOpenChange, sites, textProviders, imagePr
               </option>
             ))}
           </Select>
-          <Select label="Categoria (opc.)" value={categoriaWpId} onChange={(e) => setCategoriaWpId(e.target.value)} disabled={categoriasLoading}>
-            <option value="">{categoriasLoading ? "Carregando…" : "Sem categoria"}</option>
-            {categorias?.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </Select>
+          <div className="flex flex-col gap-1.5">
+            <Select label="Categoria (opc.)" value={categoriaWpId} onChange={(e) => setCategoriaWpId(e.target.value)} disabled={categoriasLoading}>
+              <option value="">{categoriasLoading ? "Carregando…" : "Sem categoria"}</option>
+              <option value={CATEGORIA_AUTOMATICA}>Automática (a IA escolhe)</option>
+              {categorias?.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </Select>
+            {categoriaWpId === CATEGORIA_AUTOMATICA && (
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">A cada artigo, a IA escolhe uma das categorias do site.</p>
+            )}
+          </div>
 
           <div className="flex flex-col gap-1.5">
             <Select label="IA para Texto *" value={iaTexto} onChange={(e) => setIaTexto(e.target.value as typeof iaTexto)} required>

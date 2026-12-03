@@ -41,6 +41,8 @@ export interface ProductionLineDetail extends ProductionLineSummary {
   wpSiteId: string;
   categoriaWpId: number | null;
   categoriaWpNome: string | null;
+  /** true = a IA escolhe uma categoria do site a cada artigo. */
+  categoriaAutomatica: boolean;
   statusWp: "PUBLISH" | "DRAFT";
   promptCustomizado: string | null;
   rateLimitBehavior: string;

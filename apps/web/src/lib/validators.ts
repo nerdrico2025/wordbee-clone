@@ -100,6 +100,8 @@ export const createProductionLineSchema = z.object({
   wpSiteId: z.string().min(1, "Selecione um site."),
   categoriaWpId: z.number().int().optional(),
   categoriaWpNome: z.string().optional(),
+  // A IA escolhe uma categoria do site a cada artigo; ignora categoriaWpId/Nome.
+  categoriaAutomatica: z.boolean().optional(),
   iaTexto: aiProviderEnum,
   iaImagem: aiProviderEnum,
   tipoArtigo: articleTypeEnum,

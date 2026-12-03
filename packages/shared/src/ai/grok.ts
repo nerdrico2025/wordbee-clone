@@ -6,7 +6,9 @@ import { buildDistributionCopySystemPrompt, buildDistributionCopyUserPrompt } fr
 import { ARTICLE_TYPE_PROMPTS } from "../prompts/article-types/index.js";
 import { slugify } from "../slugify.js";
 import { parseDistributionCopyResponse } from "./distribution-copy.js";
+import { chooseCategoryWith } from "./category-choice.js";
 import type {
+  ChooseCategoryInput,
   GenerateArticleInput,
   GenerateDistributionCopyInput,
   GenerateImageInput,
@@ -71,6 +73,10 @@ Não use markdown nem texto fora do JSON.`;
     async generateDistributionCopy(input: GenerateDistributionCopyInput): Promise<GeneratedDistributionCopy[]> {
       const content = await chatCompletion(apiKey, model, buildDistributionCopySystemPrompt(input), buildDistributionCopyUserPrompt(input));
       return parseDistributionCopyResponse(content, PROVIDER);
+    },
+
+    async chooseCategory(input: ChooseCategoryInput) {
+      return chooseCategoryWith(input, (system, user) => chatCompletion(apiKey, model, system, user));
     },
   };
 }

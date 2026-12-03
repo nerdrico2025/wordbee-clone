@@ -1,7 +1,16 @@
 import "server-only";
 import { prisma } from "@wordbee/db";
 import type { AiProviderName, ArticleTypeSlug } from "@wordbee/shared";
-import { createTextProvider, createImageProvider, resolveModelId, AiProviderError, WordPressError, uploadMedia, createPost } from "@wordbee/shared";
+import {
+  createTextProvider,
+  createImageProvider,
+  resolveModelId,
+  AiProviderError,
+  WordPressError,
+  uploadMedia,
+  createPost,
+  listCategories,
+} from "@wordbee/shared";
 import { getDecryptedApiKey } from "@/lib/api-keys";
 import { getSiteCredentials } from "@/lib/wp-sites";
 import { getAiModelSettings } from "@/lib/ai-model-settings";
@@ -218,6 +227,24 @@ export async function resendArticle(userId: string, articleId: string): Promise<
       await prisma.article.update({ where: { id: article.id }, data: { imageUrl: media.sourceUrl, wpMediaId, modeloImagem } });
     }
 
+    // Artigo de linha com categoria automática que falhou antes de ter a
+    // categoria escolhida: escolhe agora, com a mesma regra do worker, e
+    // grava — nunca publica sem categoria.
+    let categoriaWpId = article.categoriaWpId;
+    if (!categoriaWpId && article.lineId) {
+      const line = await prisma.productionLine.findUnique({ where: { id: article.lineId }, select: { categoriaAutomatica: true } });
+      if (line?.categoriaAutomatica) {
+        if (!article.iaTexto) throw new Error("Não é possível escolher a categoria: provedor de texto original não registrado.");
+        const textKey = await getDecryptedApiKey(userId, article.iaTexto, "TEXTO");
+        if (!textKey) throw new AiProviderError("invalid_key", article.iaTexto.toLowerCase(), "chave não configurada");
+        const textProvider = createTextProvider(article.iaTexto, textKey, resolveModelId("text", article.iaTexto, modelSettings));
+        const categorias = await listCategories(await getSiteCredentials(userId, article.wpSiteId));
+        const escolhida = await textProvider.chooseCategory({ titulo, tema: article.tema ?? undefined, excerpt: excerpt ?? undefined, categorias });
+        categoriaWpId = escolhida.id;
+        await prisma.article.update({ where: { id: article.id }, data: { categoriaWpId } });
+      }
+    }
+
     const creds = await getSiteCredentials(userId, article.wpSiteId);
     const post = await createPost(creds, {
       title: titulo,
@@ -225,7 +252,7 @@ export async function resendArticle(userId: string, articleId: string): Promise<
       status: article.wpStatusAlvo === "DRAFT" ? "draft" : "publish",
       excerpt: excerpt ?? undefined,
       slug: slug ?? undefined,
-      categoryId: article.categoriaWpId ?? undefined,
+      categoryId: categoriaWpId ?? undefined,
       featuredMediaId: wpMediaId,
     });
 

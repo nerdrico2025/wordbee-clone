@@ -236,6 +236,9 @@ model ProductionLine {
   nome                String
   categoriaWpId       Int?              @map("categoria_wp_id")
   categoriaWpNome     String?           @map("categoria_wp_nome")
+  // true = a cada artigo a IA escolhe uma das categorias que já existem no
+  // site (categoriaWpId/Nome ficam nulos). Ver DECISIONS.md "categoria automática".
+  categoriaAutomatica Boolean           @default(false) @map("categoria_automatica")
   iaTexto             AiProvider        @map("ia_texto")
   iaImagem            AiProvider        @map("ia_imagem")
   tipoArtigo          ArticleType       @map("tipo_artigo")
@@ -292,6 +295,8 @@ model TitleQueueItem {
   id           String      @id @default(cuid())
   lineId       String      @map("line_id")
   titulo       String
+  // Tema usado para gerar o título; nulo em itens antigos (anteriores a este campo).
+  tema         String?
   previstoPara DateTime    @map("previsto_para")
   status       TitleStatus @default(NA_FILA)
   createdAt    DateTime    @default(now()) @map("created_at")

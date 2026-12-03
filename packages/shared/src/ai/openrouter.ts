@@ -6,7 +6,9 @@ import { buildDistributionCopySystemPrompt, buildDistributionCopyUserPrompt } fr
 import { ARTICLE_TYPE_PROMPTS } from "../prompts/article-types/index.js";
 import { slugify } from "../slugify.js";
 import { parseDistributionCopyResponse } from "./distribution-copy.js";
+import { chooseCategoryWith } from "./category-choice.js";
 import type {
+  ChooseCategoryInput,
   GenerateArticleInput,
   GenerateDistributionCopyInput,
   GenerateImageInput,
@@ -30,7 +32,7 @@ const EXTRA_HEADERS = {
   "X-Title": "Wordbee Clone",
 };
 
-type OpenRouterCallTipo = "titulo" | "artigo" | "imagem" | "copy_distribuicao";
+type OpenRouterCallTipo = "titulo" | "artigo" | "imagem" | "copy_distribuicao" | "categoria";
 type OpenRouterCallModo = "stream" | "sync";
 
 /**
@@ -74,7 +76,7 @@ async function chatCompletion(
   model: string,
   systemPrompt: string,
   userPrompt: string,
-  tipo: "titulo" | "artigo" | "copy_distribuicao"
+  tipo: "titulo" | "artigo" | "copy_distribuicao" | "categoria"
 ): Promise<string> {
   const startedAt = Date.now();
   try {
@@ -139,6 +141,10 @@ Não use markdown nem texto fora do JSON.`;
         "copy_distribuicao"
       );
       return parseDistributionCopyResponse(content, PROVIDER);
+    },
+
+    async chooseCategory(input: ChooseCategoryInput) {
+      return chooseCategoryWith(input, (system, user) => chatCompletion(apiKey, model, system, user, "categoria"));
     },
   };
 }

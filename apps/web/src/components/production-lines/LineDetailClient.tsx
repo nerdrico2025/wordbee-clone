@@ -65,6 +65,9 @@ export function LineDetailClient({ initial, activeModels }: { initial: Productio
             <span>{line.geradosCount}/{line.maxArtigos ?? "∞"}</span>
           </div>
           <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">Temas: {line.temas.join(", ")}</p>
+          <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
+            Categoria: {line.categoriaAutomatica ? "automática" : (line.categoriaWpNome ?? (line.categoriaWpId ? `#${line.categoriaWpId}` : "sem categoria"))}
+          </p>
           <div className="mt-2">
             <LineModels iaTexto={line.iaTexto} iaImagem={line.iaImagem} activeModels={ativos} />
           </div>

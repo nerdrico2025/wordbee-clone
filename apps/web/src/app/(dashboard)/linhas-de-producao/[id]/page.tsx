@@ -31,6 +31,7 @@ export default async function LineDetailPage({ params }: { params: { id: string 
         wpSiteId: line.wpSiteId,
         categoriaWpId: line.categoriaWpId,
         categoriaWpNome: line.categoriaWpNome,
+        categoriaAutomatica: line.categoriaAutomatica,
         iaTexto: line.iaTexto,
         iaImagem: line.iaImagem,
         tipoArtigo: line.tipoArtigo,

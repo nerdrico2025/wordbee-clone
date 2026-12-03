@@ -4,6 +4,7 @@ export * from "./totp.js";
 export * from "./session.js";
 export * from "./slugify.js";
 export * from "./article-types.js";
+export * from "./temas.js";
 export * from "./ai/index.js";
 export * from "./wordpress/index.js";
 export * from "./facebook/index.js";

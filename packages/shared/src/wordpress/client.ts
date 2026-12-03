@@ -17,6 +17,8 @@ export interface WpTestConnectionResult {
 export interface WpCategory {
   id: number;
   name: string;
+  /** Opcional: o WordPress devolve; outros sites que imitam a API podem não devolver. */
+  description?: string;
 }
 
 export interface WpMediaUploadInput {
@@ -115,8 +117,11 @@ export async function testConnection(creds: WpSiteCredentials): Promise<WpTestCo
 
 export async function listCategories(creds: WpSiteCredentials): Promise<WpCategory[]> {
   const res = await wpFetch(creds, "/categories?per_page=100&orderby=name&order=asc");
-  const json = (await res.json()) as Array<{ id: number; name: string }>;
-  return json.map((c) => ({ id: c.id, name: c.name }));
+  const json = (await res.json()) as Array<{ id: number; name: string; description?: unknown }>;
+  return json.map((c) => {
+    const description = typeof c.description === "string" ? c.description.trim() : "";
+    return description ? { id: c.id, name: c.name, description } : { id: c.id, name: c.name };
+  });
 }
 
 export async function uploadMedia(creds: WpSiteCredentials, input: WpMediaUploadInput): Promise<WpMediaUploadResult> {

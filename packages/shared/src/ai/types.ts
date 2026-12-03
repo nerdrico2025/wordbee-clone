@@ -1,4 +1,5 @@
 import type { ArticleTypeSlug } from "../article-types.js";
+import type { WpCategory } from "../wordpress/client.js";
 
 /** Casing igual ao enum AiProvider do Prisma (packages/db), para evitar camada de tradução. */
 export type AiProviderName = "OPENAI" | "GEMINI" | "GROK" | "STABILITY" | "OPENROUTER";
@@ -51,6 +52,14 @@ export interface GeneratedDistributionCopy {
   palavraChave: string;
 }
 
+/** Entrada de `TextProvider.chooseCategory`: categorias vêm do site, na hora. */
+export interface ChooseCategoryInput {
+  titulo: string;
+  tema?: string;
+  excerpt?: string;
+  categorias: WpCategory[];
+}
+
 export interface TextProvider {
   generateTitles(input: GenerateTitlesInput): Promise<string[]>;
   generateArticle(input: GenerateArticleInput): Promise<GeneratedArticle>;
@@ -65,6 +74,12 @@ export interface TextProvider {
    * trocar sem gastar outra chamada de IA.
    */
   generateDistributionCopy(input: GenerateDistributionCopyInput): Promise<GeneratedDistributionCopy[]>;
+  /**
+   * Escolhe, entre as categorias que já existem no site, a mais adequada ao
+   * artigo. Nunca cria categoria; lança erro se a IA devolver um ID fora da
+   * lista. Prompt e regras em `category-choice.ts` (um lugar só).
+   */
+  chooseCategory(input: ChooseCategoryInput): Promise<WpCategory>;
 }
 
 export interface ReferenceImageInput {

@@ -8,6 +8,8 @@ import {
   resolveModelId,
   uploadMedia,
   createPost,
+  listCategories,
+  pickLeastRecentlyUsedTema,
   getStorageDriver,
   AiProviderError,
   WordPressError,
@@ -17,7 +19,7 @@ import { getDecryptedApiKey } from "./api-keys.js";
 import { getAiModelSettings } from "./ai-model-settings.js";
 import { getSiteCredentials } from "./wp-sites.js";
 import { withProviderSlot } from "./provider-concurrency.js";
-import { jitteredMs } from "./jitter.js";
+import { computeNextRunAt } from "./next-run.js";
 
 const MAX_ATTEMPTS = 3;
 const CONSECUTIVE_FAILURES_TO_PAUSE = 5;
@@ -31,19 +33,8 @@ function pickRandomTema(temas: string[]): string {
   return temas[Math.floor(Math.random() * temas.length)]!;
 }
 
-// ±10% de jitter aleatório sobre o intervalo da linha — evita que várias
-// linhas com o mesmo intervaloMin (ex.: criadas juntas, todas de 60min)
-// convirjam pra sempre disparar no mesmo minuto ao longo do tempo, gerando
-// rajadas simultâneas de chamadas de IA. Só se aplica aos pontos em que o
-// PRÓXIMO ciclo é calculado a partir de intervaloMin — nunca na primeira
-// execução (delay 0 na criação da linha, calculado em apps/web, que nunca
-// passa por aqui) nem no defer de rate limit (RATE_LIMIT_DEFER_MS é fixo).
-// O cálculo em si vive em `jitter.ts` desde que a distribuição para Páginas
-// do Facebook passou a precisar do mesmo comportamento. Ver DECISIONS.md.
-function jitteredIntervalMs(intervaloMin: number): number {
-  return jitteredMs(intervaloMin * 60_000);
-}
-
+// O próximo disparo (com jitter de ±10%, ou ancorado em 24h na linha diária)
+// é calculado em `next-run.ts`. Ver DECISIONS.md.
 function buildImagePrompt(titulo: string, tema: string): string {
   return `Imagem destacada para um artigo de blog em português sobre "${titulo}" (tema: ${tema}). Fotografia realista, boa iluminação, alta qualidade, sem texto ou letras sobrepostas na imagem.`;
 }
@@ -119,7 +110,7 @@ export async function runProductionLine(redis: Redis, lineId: string, log: LogFn
     try {
       const line = await prisma.productionLine.findUnique({ where: { id: lineId } });
       if (line && line.status === "ATIVA") {
-        await handleDeterministicFailure(lineId, line.consecutiveFailures, message, line.intervaloMin);
+        await handleDeterministicFailure(lineId, line.consecutiveFailures, message, line.intervaloMin, line.nextRunAt);
       }
     } catch (dbErr) {
       console.error(`[line-pipeline] falha ao registrar erro inesperado da linha ${lineId} no banco:`, dbErr);
@@ -149,7 +140,7 @@ async function runProductionLineInner(redis: Redis, lineId: string, log: LogFn):
   const textKey = await getDecryptedApiKey(line.userId, line.iaTexto as AiProviderName, "TEXTO");
   const imageKey = await getDecryptedApiKey(line.userId, line.iaImagem as AiProviderName, "IMAGEM");
   if (!textKey || !imageKey) {
-    await handleDeterministicFailure(line.id, line.consecutiveFailures, "Chave de IA de texto ou imagem não configurada para esta linha.", line.intervaloMin);
+    await handleDeterministicFailure(line.id, line.consecutiveFailures, "Chave de IA de texto ou imagem não configurada para esta linha.", line.intervaloMin, line.nextRunAt);
     log({ lineId, event: "chave_ausente" });
     return;
   }
@@ -172,9 +163,10 @@ async function runProductionLineInner(redis: Redis, lineId: string, log: LogFn):
   let tema: string;
   if (titleItem) {
     titulo = titleItem.titulo;
-    tema = pickRandomTema(line.temas);
+    // Itens antigos (sem tema gravado) mantêm o sorteio de antes.
+    tema = titleItem.tema ?? pickRandomTema(line.temas);
   } else {
-    tema = pickRandomTema(line.temas);
+    tema = await pickNextTema(lineId, line.temas);
     const usados = await getUsedTitles(lineId);
     try {
       const sugestoes = await withProviderSlot(redis, line.iaTexto, () =>
@@ -187,7 +179,7 @@ async function runProductionLineInner(redis: Redis, lineId: string, log: LogFn):
         log({ lineId, event: "rate_limit_titulo" });
         return;
       }
-      await handleDeterministicFailure(line.id, line.consecutiveFailures, toUserMessage(err), line.intervaloMin);
+      await handleDeterministicFailure(line.id, line.consecutiveFailures, toUserMessage(err), line.intervaloMin, line.nextRunAt);
       log({ lineId, event: "falha_titulo", detail: toUserMessage(err) });
       return;
     }
@@ -200,7 +192,7 @@ async function runProductionLineInner(redis: Redis, lineId: string, log: LogFn):
     log({ lineId, event: "idempotencia_ja_publicado", detail: existingArticle.id });
     await prisma.productionLine.update({
       where: { id: lineId },
-      data: { nextRunAt: new Date(Date.now() + jitteredIntervalMs(line.intervaloMin)) },
+      data: { nextRunAt: computeNextRunAt(line.intervaloMin, line.nextRunAt) },
     });
     return;
   }
@@ -265,6 +257,23 @@ async function runProductionLineInner(redis: Redis, lineId: string, log: LogFn):
         await prisma.article.update({ where: { id: article.id }, data: { titulo: finalTitulo, contentHtml, excerpt, slug, modeloTexto } });
       }
 
+      // Categoria: a do artigo (gravada na criação ou escolhida pela IA numa
+      // tentativa anterior), com a da linha como reserva. Linha automática
+      // escolhe uma vez, grava no artigo e nunca publica sem categoria.
+      let categoriaId = fresh.categoriaWpId ?? line.categoriaWpId ?? null;
+      if (line.categoriaAutomatica && !fresh.categoriaWpId) {
+        const categorias = await listCategories(await getSiteCredentials(line.wpSiteId));
+        const escolhida = await withProviderSlot(redis, line.iaTexto, () =>
+          textProvider.chooseCategory({ titulo: finalTitulo, tema, excerpt: excerpt ?? undefined, categorias })
+        );
+        categoriaId = escolhida.id;
+        await prisma.article.update({ where: { id: article.id }, data: { categoriaWpId: escolhida.id } });
+        log({ lineId, event: "categoria_escolhida", detail: escolhida.name });
+      }
+      if (line.categoriaAutomatica && !categoriaId) {
+        throw new Error("Linha com categoria automática não pode publicar sem categoria.");
+      }
+
       let wpMediaId = fresh.wpMediaId;
       if (!wpMediaId) {
         const imagem = await withProviderSlot(redis, line.iaImagem, () =>
@@ -288,7 +297,7 @@ async function runProductionLineInner(redis: Redis, lineId: string, log: LogFn):
         status: line.statusWp === "DRAFT" ? "draft" : "publish",
         excerpt: excerpt ?? undefined,
         slug: slug ?? undefined,
-        categoryId: line.categoriaWpId ?? undefined,
+        categoryId: categoriaId ?? undefined,
         featuredMediaId: wpMediaId,
       });
 
@@ -328,7 +337,7 @@ async function runProductionLineInner(redis: Redis, lineId: string, log: LogFn):
   if (lastError) {
     const message = toUserMessage(lastError);
     await prisma.article.update({ where: { id: article.id }, data: { status: "FALHA", erroMsg: message } });
-    await handleDeterministicFailure(line.id, line.consecutiveFailures, message, line.intervaloMin);
+    await handleDeterministicFailure(line.id, line.consecutiveFailures, message, line.intervaloMin, line.nextRunAt);
     return;
   }
 
@@ -344,7 +353,7 @@ async function runProductionLineInner(redis: Redis, lineId: string, log: LogFn):
       lastRunAt: new Date(),
       ...(atingiuMaximo
         ? { status: "CONCLUIDA", pauseReason: "Máximo de artigos atingido.", nextRunAt: null }
-        : { nextRunAt: new Date(Date.now() + jitteredIntervalMs(line.intervaloMin)) }),
+        : { nextRunAt: computeNextRunAt(line.intervaloMin, line.nextRunAt) }),
     },
   });
 
@@ -355,10 +364,16 @@ async function runProductionLineInner(redis: Redis, lineId: string, log: LogFn):
   }
 }
 
-async function handleDeterministicFailure(lineId: string, currentFailures: number, message: string, intervaloMin: number): Promise<void> {
+async function handleDeterministicFailure(
+  lineId: string,
+  currentFailures: number,
+  message: string,
+  intervaloMin: number,
+  previousNextRunAt: Date | null
+): Promise<void> {
   const consecutiveFailures = currentFailures + 1;
   const shouldPause = consecutiveFailures >= CONSECUTIVE_FAILURES_TO_PAUSE;
-  const nextRunAt = new Date(Date.now() + jitteredIntervalMs(intervaloMin));
+  const nextRunAt = computeNextRunAt(intervaloMin, previousNextRunAt);
 
   await prisma.productionLine.update({
     where: { id: lineId },
@@ -383,6 +398,19 @@ async function handleRateLimit(lineId: string, behavior: string): Promise<void> 
   // ADIAR: não conta como falha, só empurra o próximo disparo para mais tarde.
   const nextRunAt = new Date(Date.now() + RATE_LIMIT_DEFER_MS);
   await prisma.productionLine.update({ where: { id: lineId }, data: { nextRunAt, lastRunAt: new Date() } });
+}
+
+/**
+ * Tema para um título novo: o da linha usado há mais tempo (fila + artigos),
+ * para todos rodarem antes de repetir. Ver `pickLeastRecentlyUsedTema`.
+ */
+async function pickNextTema(lineId: string, temas: string[]): Promise<string> {
+  const [fila, artigos] = await Promise.all([
+    prisma.titleQueueItem.groupBy({ by: ["tema"], where: { lineId }, _max: { createdAt: true } }),
+    prisma.article.groupBy({ by: ["tema"], where: { lineId }, _max: { createdAt: true } }),
+  ]);
+  const usos = [...fila, ...artigos].map((g) => ({ tema: g.tema, at: g._max?.createdAt ?? null }));
+  return pickLeastRecentlyUsedTema(temas, usos);
 }
 
 async function getUsedTitles(lineId: string): Promise<string[]> {
@@ -426,7 +454,7 @@ async function replenishTitleQueue(
   const queueCount = await prisma.titleQueueItem.count({ where: { lineId, status: "NA_FILA" } });
   if (queueCount >= 3) return;
 
-  const tema = pickRandomTema(temas);
+  const tema = await pickNextTema(lineId, temas);
   const usados = await getUsedTitles(lineId);
   const sugestoes = await withProviderSlot(redis, iaTexto, () =>
     textProvider.generateTitles({ tipo: tipoArtigo, tema, quantidade: 1, titulosExistentes: usados })
@@ -437,5 +465,5 @@ async function replenishTitleQueue(
   const last = await prisma.titleQueueItem.findFirst({ where: { lineId, status: "NA_FILA" }, orderBy: { previstoPara: "desc" } });
   const base = last?.previstoPara ?? new Date();
   const previstoPara = new Date(base.getTime() + intervaloMin * 60_000);
-  await prisma.titleQueueItem.create({ data: { lineId, titulo, previstoPara, status: "NA_FILA" } });
+  await prisma.titleQueueItem.create({ data: { lineId, titulo, tema, previstoPara, status: "NA_FILA" } });
 }

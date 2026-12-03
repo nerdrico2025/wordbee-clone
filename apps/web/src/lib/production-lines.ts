@@ -1,7 +1,7 @@
 import "server-only";
 import { prisma } from "@wordbee/db";
 import type { AiProviderName, ArticleTypeSlug } from "@wordbee/shared";
-import { createTextProvider, resolveModelId, getStorageDriver, AiProviderError } from "@wordbee/shared";
+import { createTextProvider, resolveModelId, getStorageDriver, AiProviderError, pickLeastRecentlyUsedTema } from "@wordbee/shared";
 import { getDecryptedApiKey } from "@/lib/api-keys";
 import { getAiModelSettings } from "@/lib/ai-model-settings";
 
@@ -45,6 +45,7 @@ export interface CreateProductionLineInput {
   wpSiteId: string;
   categoriaWpId?: number;
   categoriaWpNome?: string;
+  categoriaAutomatica?: boolean;
   iaTexto: AiProviderName;
   iaImagem: AiProviderName;
   tipoArtigo: ArticleTypeSlug;
@@ -69,8 +70,10 @@ export async function createProductionLine(userId: string, input: CreateProducti
       userId,
       wpSiteId: input.wpSiteId,
       nome: input.nome,
-      categoriaWpId: input.categoriaWpId,
-      categoriaWpNome: input.categoriaWpNome,
+      // Automática: a categoria é escolhida por artigo, nunca fixa na linha.
+      categoriaAutomatica: input.categoriaAutomatica ?? false,
+      categoriaWpId: input.categoriaAutomatica ? null : input.categoriaWpId,
+      categoriaWpNome: input.categoriaAutomatica ? null : input.categoriaWpNome,
       iaTexto: input.iaTexto,
       iaImagem: input.iaImagem,
       tipoArtigo: input.tipoArtigo,
@@ -129,8 +132,13 @@ export async function deleteProductionLine(userId: string, lineId: string) {
   await prisma.productionLine.delete({ where: { id: lineId } });
 }
 
-function pickRandomTema(temas: string[]): string {
-  return temas[Math.floor(Math.random() * temas.length)]!;
+/** Mesma regra do worker (`line-pipeline.ts`): tema usado há mais tempo, considerando fila e artigos. */
+async function getTemaUsos(lineId: string) {
+  const [fila, artigos] = await Promise.all([
+    prisma.titleQueueItem.groupBy({ by: ["tema"], where: { lineId }, _max: { createdAt: true } }),
+    prisma.article.groupBy({ by: ["tema"], where: { lineId }, _max: { createdAt: true } }),
+  ]);
+  return [...fila, ...artigos].map((g) => ({ tema: g.tema, at: g._max?.createdAt ?? null }));
 }
 
 export async function generateTitlesForLine(userId: string, lineId: string, quantidade = 3): Promise<void> {
@@ -154,23 +162,26 @@ export async function generateTitlesForLine(userId: string, lineId: string, quan
   const previstoBase = existingQueue[0]?.previstoPara ?? line.nextRunAt ?? new Date();
   const startOffset = existingQueue.length > 0 ? 1 : 0;
 
-  const novosTitulos: string[] = [];
+  const usos = await getTemaUsos(lineId);
+  const novosTitulos: { titulo: string; tema: string }[] = [];
   for (let i = 0; i < quantidade; i++) {
-    const tema = pickRandomTema(line.temas);
+    const tema = pickLeastRecentlyUsedTema(line.temas, usos);
+    // Conta já este uso, para o próximo título do lote pegar outro tema.
+    usos.push({ tema, at: new Date() });
     const sugestoes = await provider.generateTitles({
       tipo: line.tipoArtigo as ArticleTypeSlug,
       tema,
       quantidade: 1,
-      titulosExistentes: [...titulosExistentes, ...novosTitulos],
+      titulosExistentes: [...titulosExistentes, ...novosTitulos.map((n) => n.titulo)],
     });
     const titulo = sugestoes[0];
-    if (titulo) novosTitulos.push(titulo);
+    if (titulo) novosTitulos.push({ titulo, tema });
   }
 
   await prisma.$transaction(
-    novosTitulos.map((titulo, index) => {
+    novosTitulos.map(({ titulo, tema }, index) => {
       const previstoPara = new Date(previstoBase.getTime() + (index + startOffset) * line.intervaloMin * 60_000);
-      return prisma.titleQueueItem.create({ data: { lineId, titulo, previstoPara, status: "NA_FILA" } });
+      return prisma.titleQueueItem.create({ data: { lineId, titulo, tema, previstoPara, status: "NA_FILA" } });
     })
   );
 }
