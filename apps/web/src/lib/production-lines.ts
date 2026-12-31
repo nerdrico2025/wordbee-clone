@@ -174,6 +174,10 @@ export async function generateTitlesForLine(userId: string, lineId: string, quan
   const line = await prisma.productionLine.findFirst({ where: { id: lineId, userId } });
   if (!line) throw new Error("Linha não encontrada.");
 
+  if (line.tipoArtigo === "NOTICIAS" && !line.tipoAutomatico) {
+    throw new Error("Linha de Notícias não usa fila de títulos: a notícia é pesquisada na hora de publicar, para sair atual.");
+  }
+
   const apiKey = await getDecryptedApiKey(userId, line.iaTexto as AiProviderName, "TEXTO");
   if (!apiKey) throw new AiProviderError("invalid_key", line.iaTexto.toLowerCase(), "chave não configurada");
 

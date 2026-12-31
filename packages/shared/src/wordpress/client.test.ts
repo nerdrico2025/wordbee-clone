@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { fetch as undiciFetch } from "undici";
-import { testConnection, listCategories, uploadMedia, createPost } from "./client.js";
+import { testConnection, listCategories, uploadMedia, createPost, camposDaPublicacao } from "./client.js";
 import { WordPressError } from "./errors.js";
 
 vi.mock("undici", async () => {
@@ -118,10 +118,28 @@ describe("WordPress client", () => {
       categoryId: 3,
       featuredMediaId: 42,
     });
-    expect(result).toEqual({ id: 99, link: "https://meublog.com.br/post-teste" });
+    expect(result).toEqual({ id: 99, link: "https://meublog.com.br/post-teste", situacao: "PUBLICADO" });
 
     const [, init] = fetchMock.mock.calls[0]!;
     const body = JSON.parse(init.body as string);
     expect(body).toMatchObject({ title: "Post de teste", status: "publish", categories: [3], featured_media: 42 });
+  });
+
+  it("createPost: lê o que o site fez de fato (agendou, guardou como rascunho ou publicou)", async () => {
+    const enviar = async (resposta: object, status: "publish" | "draft" = "publish") => {
+      fetchMock.mockResolvedValueOnce(jsonResponse({ id: 1, link: "https://meublog.com.br/p", ...resposta }));
+      return createPost(CREDS, { title: "t", contentHtml: "<p>x</p>", status });
+    };
+    const data = new Date("2027-01-13T09:00:00Z");
+    const agendado = await enviar({ status: "future", date: "2027-01-13T06:00:00" });
+    expect(agendado).toMatchObject({ situacao: "AGENDADO", agendadoPara: data });
+    expect(camposDaPublicacao(agendado)).toMatchObject({ status: "PUBLICADO", publishedAt: data });
+    expect(await enviar({ status: "future", date: "2027-01-13T10:00:00", date_gmt: "2027-01-13T09:00:00" })).toMatchObject({ agendadoPara: data });
+    expect(await enviar({ status: "future" })).toMatchObject({ situacao: "AGENDADO" });
+    const rascunho = await enviar({ status: "draft" });
+    expect(rascunho.situacao).toBe("RASCUNHO");
+    expect(camposDaPublicacao(rascunho).status).toBe("RASCUNHO");
+    expect((await enviar({ status: "publish", date: "2026-12-31T10:00:00" })).situacao).toBe("PUBLICADO");
+    expect((await enviar({}, "draft")).situacao).toBe("RASCUNHO");
   });
 });

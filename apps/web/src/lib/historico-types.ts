@@ -11,6 +11,7 @@ export interface HistoricoArticle extends HistoricoModelos {
   wpUrl: string | null;
   erroMsg: string | null;
   createdAt: string;
+  publishedAt: string | null;
 }
 
 export interface HistoricoFiltersValue {

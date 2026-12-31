@@ -51,6 +51,19 @@ Fonte original: `distribuicao-wordbee-especificacao.md` §7 e `plano-acao-claude
 
 ---
 
+## Notícias reais e situação de verdade na tela (2026-12-31)
+
+- **Problema**: o tipo NOTICIAS só mandava tema e título ao modelo, que não acessa a internet. Ele inventou um torneio, um campeão e declarações. A tela marcava "Publicando" mesmo depois de terminar e dava um link que não abria, porque o site tinha agendado o artigo.
+- **Pesquisa** (`packages/shared/src/ai/noticia.ts`): antes do título, `pesquisarNoticia` usa a busca na web do OpenRouter (`openrouter:web_search`, motor `parallel`) com a chave que já existe em Chaves de API, mesmo quando o texto é de outro provedor. Sem assinatura e sem chave nova; cada notícia custou perto de US$ 0,02 nos testes. O modelo da pesquisa e da conferência é fixo (padrão do código, ou `OPENROUTER_NEWS_MODEL`), porque precisa aceitar ferramentas.
+- **O que conta como notícia**: acontecimento dos últimos 30 dias, com pelo menos 2 veículos. As fontes são as que a API devolve em `annotations`; fato com endereço que não veio da busca é descartado pelo código.
+- **Escrita e conferência**: o prompt recebe só os trechos das páginas (os "fatos" que o modelo da pesquisa resume servem para escolher fontes e título, nunca como base do texto), com regras que vêm depois do prompt customizado. Outra chamada lista o que não tem apoio nas fontes, e o texto é reescrito até 2 vezes. Se ainda sobrar algo, lança `NoticiaError` e nada é publicado. A lista "Fontes" é montada pelo código. O título final é sempre o `metaTitle` conferido.
+- **Trava**: `createTextProvider` recusa NOTICIAS sem `noticia`, em qualquer provedor.
+- **Linhas de produção**: linha fixa em Notícias não usa mais fila de títulos (envelheceria). Título antigo na fila sem notícia que o confirme vira DESCARTADO, e a linha segue pelo tema. Sem notícia, conta como falha normal (5 seguidas pausam). Os outros tipos não mudaram.
+- **Não coberto**: NOVIDADES, REVIEWS, ESTUDO_DE_CASO, OPINIAO e ANALISE continuam sem pesquisa.
+- **Situação**: `createPost` lê `status` e `date` da resposta. Agendado fica `PUBLICADO` com `publishedAt` no futuro, sem migration; as telas mostram "Agendado para dd/mm/aaaa" sem o link, e a distribuição só pega o artigo quando a data chega. `date` sem fuso é lido como Brasília.
+
+---
+
 ## Tipo de artigo automático nas linhas de produção (2026-12-04)
 
 - **O que é**: nova opção "Automático (a IA escolhe)" no topo do select "Tipo de artigo" da linha (`production_lines.tipo_automatico`). Para cada artigo, a IA escolhe o formato que combina com o tema da vez. Linhas com tipo fixo não mudam: nenhuma chamada nova de IA, e `title_queue.tipo` fica nulo nelas. "Criar Artigo" (avulso) não mudou. A opção só existe na criação, porque não há edição de linha.

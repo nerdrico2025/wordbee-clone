@@ -46,16 +46,16 @@ async function chatCompletion(apiKey: string, model: string, systemPrompt: strin
 
 export function createGrokTextProvider(apiKey: string, model: string = resolveModelId("text", "GROK")): TextProvider {
   return {
-    async generateTitles({ tipo, tema, quantidade = 5, titulosExistentes }: GenerateTitlesInput) {
+    async generateTitles({ tipo, tema, quantidade = 5, titulosExistentes, noticia }: GenerateTitlesInput) {
       const config = ARTICLE_TYPE_PROMPTS[tipo];
-      const prompt = buildTitleSuggestionPrompt({ tipoLabel: config.label, tema, quantidade, titulosExistentes });
+      const prompt = buildTitleSuggestionPrompt({ tipoLabel: config.label, tema, quantidade, titulosExistentes, noticia });
       const content = await chatCompletion(apiKey, model, "Você é um especialista em títulos otimizados para SEO.", prompt);
       return parseJsonArrayResponse(content, PROVIDER);
     },
 
-    async generateArticle({ tipo, tema, titulo, promptCustomizado }: GenerateArticleInput): Promise<GeneratedArticle> {
+    async generateArticle({ tipo, tema, titulo, promptCustomizado, noticia, correcoes }: GenerateArticleInput): Promise<GeneratedArticle> {
       const config = ARTICLE_TYPE_PROMPTS[tipo];
-      const systemPrompt = buildArticleSystemPrompt({ tipoLabel: config.label, estrutura: config.estrutura, tema, titulo, promptCustomizado });
+      const systemPrompt = buildArticleSystemPrompt({ tipoLabel: config.label, estrutura: config.estrutura, tema, titulo, promptCustomizado, noticia, correcoes });
       const userPrompt = `Escreva o artigo agora. Responda APENAS com um JSON contendo as chaves:
 - "contentHtml": string com o HTML completo do artigo
 - "excerpt": resumo de até 160 caracteres, texto simples sem HTML

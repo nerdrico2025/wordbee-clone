@@ -26,7 +26,7 @@ export default async function PacotesDeDistribuicaoPage() {
       },
     }),
     prisma.article.findMany({
-      where: { userId, status: "PUBLICADO", wpUrl: { not: null } },
+      where: { userId, status: "PUBLICADO", publishedAt: { lte: new Date() }, wpUrl: { not: null } },
       orderBy: { publishedAt: "desc" },
       take: ARTIGOS_DISPONIVEIS,
       select: {

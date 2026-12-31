@@ -9,6 +9,9 @@ const chooseCategory = vi.fn();
 const chooseArticleType = vi.fn();
 const listCategories = vi.fn();
 
+const pesquisarNoticia = vi.fn();
+const gerarArtigoDeNoticia = vi.fn();
+
 const storageRead = vi.fn();
 
 vi.mock("@wordbee/shared", async () => {
@@ -20,6 +23,8 @@ vi.mock("@wordbee/shared", async () => {
     uploadMedia,
     createPost,
     listCategories,
+    pesquisarNoticia,
+    gerarArtigoDeNoticia,
     getStorageDriver: vi.fn(() => ({ read: storageRead, save: vi.fn(), delete: vi.fn(), publicUrl: vi.fn() })),
   };
 });
@@ -44,7 +49,7 @@ vi.mock("@wordbee/db", () => ({ prisma: db }));
 const { runProductionLine } = await import("./line-pipeline.js");
 const { clearAiModelSettingsCache } = await import("./ai-model-settings.js");
 const shared = await import("@wordbee/shared");
-const { AiProviderError } = await import("@wordbee/shared");
+const { AiProviderError, NoticiaError } = await import("@wordbee/shared");
 
 const BASE_LINE = {
   id: "line-1",
@@ -757,5 +762,55 @@ describe("runProductionLine — tipo de artigo automático", () => {
     expect(createPost).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ categoryId: 9 }));
     expect(events.indexOf("tipo_escolhido")).toBeLessThan(events.indexOf("categoria_escolhida"));
     expect(events.indexOf("categoria_escolhida")).toBeLessThan(events.indexOf("publicado"));
+  });
+});
+
+describe("runProductionLine — notícias", () => {
+  const NOTICIA = { acontecimento: "Fulano venceu", data: "2026-12-28", fatos: ["a", "b", "c"], fontes: [] };
+  const LINHA = { ...BASE_LINE, tipoArtigo: "NOTICIAS" };
+
+  beforeEach(() => {
+    db.productionLine.findUnique.mockResolvedValue(LINHA);
+    db.titleQueueItem.findFirst.mockResolvedValue(null);
+    db.article.findUnique.mockResolvedValue(null);
+    db.article.create.mockResolvedValue({ id: "article-1" });
+    db.article.findUniqueOrThrow.mockResolvedValue({ id: "article-1", tipo: "NOTICIAS", contentHtml: null, titulo: "Título", wpMediaId: 7 });
+    gerarArtigoDeNoticia.mockResolvedValue({ contentHtml: "<p>real</p>", excerpt: "r", slug: "s", metaTitle: "Título fiel às fontes" });
+    createPost.mockResolvedValue({ id: 1, link: "https://blog.test/p", situacao: "PUBLICADO" });
+    pesquisarNoticia.mockReset();
+  });
+
+  it("pesquisa antes do título, escreve pela notícia e não repõe a fila", async () => {
+    pesquisarNoticia.mockResolvedValue(NOTICIA);
+    await runProductionLine(fakeRedis as never, "line-1", noopLog);
+    expect(generateTitles).toHaveBeenCalledTimes(1);
+    expect(generateTitles.mock.calls[0]![0]).toMatchObject({ noticia: NOTICIA });
+    expect(generateArticle).not.toHaveBeenCalled();
+    expect(createPost.mock.calls[0]![1]).toMatchObject({ title: "Título fiel às fontes", contentHtml: "<p>real</p>" });
+    expect(db.titleQueueItem.create).not.toHaveBeenCalled();
+  });
+
+  it("sem notícia real: não cria artigo nem publica, e conta como falha", async () => {
+    pesquisarNoticia.mockRejectedValue(new NoticiaError("Não encontrei notícia real"));
+    await runProductionLine(fakeRedis as never, "line-1", noopLog);
+    expect(db.article.create).not.toHaveBeenCalled();
+    expect(createPost).not.toHaveBeenCalled();
+    expect(db.productionLine.update.mock.calls[0]![0].data).toMatchObject({ consecutiveFailures: 1 });
+  });
+
+  it("título da fila sem notícia que o confirme é descartado e a linha segue pelo tema", async () => {
+    db.titleQueueItem.findFirst.mockResolvedValue({ id: "t1", titulo: "Inventado", tema: "Tema A", tipo: null });
+    pesquisarNoticia.mockRejectedValueOnce(new NoticiaError("nada")).mockResolvedValueOnce(NOTICIA);
+    await runProductionLine(fakeRedis as never, "line-1", noopLog);
+    expect(db.titleQueueItem.update).toHaveBeenCalledWith({ where: { id: "t1" }, data: { status: "DESCARTADO" } });
+    expect(createPost).toHaveBeenCalledTimes(1);
+  });
+
+  it("outros tipos não pesquisam", async () => {
+    db.productionLine.findUnique.mockResolvedValue(BASE_LINE);
+    generateArticle.mockResolvedValue({ contentHtml: "<p>x</p>", excerpt: "", slug: "s", metaTitle: "" });
+    await runProductionLine(fakeRedis as never, "line-1", noopLog);
+    expect(pesquisarNoticia).not.toHaveBeenCalled();
+    expect(generateArticle).toHaveBeenCalledTimes(1);
   });
 });

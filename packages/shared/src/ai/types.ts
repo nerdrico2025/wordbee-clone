@@ -4,11 +4,22 @@ import type { WpCategory } from "../wordpress/client.js";
 /** Casing igual ao enum AiProvider do Prisma (packages/db), para evitar camada de tradução. */
 export type AiProviderName = "OPENAI" | "GEMINI" | "GROK" | "STABILITY" | "OPENROUTER";
 
+/** Notícia real achada na web. Só `pesquisarNoticia` (noticia.ts) cria uma. */
+export interface NoticiaReal {
+  acontecimento: string;
+  /** Dia do acontecimento, AAAA-MM-DD. */
+  data: string;
+  fatos: string[];
+  fontes: { url: string; titulo: string; veiculo: string; trecho: string }[];
+}
+
 export interface GenerateTitlesInput {
   tipo: ArticleTypeSlug;
   tema: string;
   quantidade?: number;
   titulosExistentes?: string[];
+  /** Obrigatória no tipo NOTICIAS: os títulos saem dela. */
+  noticia?: NoticiaReal;
 }
 
 export interface GenerateArticleInput {
@@ -16,6 +27,10 @@ export interface GenerateArticleInput {
   tema: string;
   titulo: string;
   promptCustomizado?: string;
+  /** Obrigatória no tipo NOTICIAS: única base permitida para o texto. */
+  noticia?: NoticiaReal;
+  /** Problemas achados na conferência da versão anterior da notícia. */
+  correcoes?: string[];
 }
 
 export interface GeneratedArticle {
