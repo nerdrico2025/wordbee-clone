@@ -108,9 +108,9 @@ async function chatCompletion(
 
 export function createOpenRouterTextProvider(apiKey: string, model: string = resolveModelId("text", "OPENROUTER")): TextProvider {
   return {
-    async generateTitles({ tipo, tema, quantidade = 5, titulosExistentes, noticia }: GenerateTitlesInput) {
+    async generateTitles({ tipo, tema, quantidade = 5, titulosExistentes, noticia, assuntoNovo }: GenerateTitlesInput) {
       const config = ARTICLE_TYPE_PROMPTS[tipo];
-      const prompt = buildTitleSuggestionPrompt({ tipoLabel: config.label, tema, quantidade, titulosExistentes, noticia });
+      const prompt = buildTitleSuggestionPrompt({ tipoLabel: config.label, tema, quantidade, titulosExistentes, noticia, assuntoNovo });
       const content = await chatCompletion(apiKey, model, "Você é um especialista em títulos otimizados para SEO.", prompt, "titulo");
       return parseJsonArrayResponse(content, PROVIDER);
     },

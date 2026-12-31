@@ -9,7 +9,7 @@ import { Textarea } from "@/components/ui/Textarea";
 import { Button } from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
 import { ARTICLE_TYPE_OPTIONS, type ArticleTypeValue } from "@/lib/article-type-options";
-import { INTERVAL_OPTIONS } from "@/lib/interval-options";
+import { DIAS_SEMANA, INTERVAL_OPTIONS, INTERVALO_SEMANAL } from "@/lib/interval-options";
 import type { CategoryOption, ProviderOption, SiteOption } from "@/lib/criar-artigo-types";
 import type { ProductionLineSummary } from "@/lib/production-line-types";
 import { ActiveModelHint } from "@/components/ai-models/ActiveModelHint";
@@ -41,6 +41,8 @@ export function NewLineModal({ open, onOpenChange, sites, textProviders, imagePr
   const [tipoArtigo, setTipoArtigo] = useState<ArticleTypeValue | typeof TIPO_AUTOMATICO>("TUTORIAL");
   const [temasRaw, setTemasRaw] = useState("");
   const [intervaloMin, setIntervaloMin] = useState(60);
+  const [diaSemana, setDiaSemana] = useState(1);
+  const [horario, setHorario] = useState("08:00");
   const [maxArtigos, setMaxArtigos] = useState("");
   const [statusWp, setStatusWp] = useState<"PUBLISH" | "DRAFT">("PUBLISH");
   const [promptCustomizado, setPromptCustomizado] = useState("");
@@ -60,6 +62,8 @@ export function NewLineModal({ open, onOpenChange, sites, textProviders, imagePr
     setTipoArtigo("TUTORIAL");
     setTemasRaw("");
     setIntervaloMin(60);
+    setDiaSemana(1);
+    setHorario("08:00");
     setMaxArtigos("");
     setStatusWp("PUBLISH");
     setPromptCustomizado("");
@@ -119,6 +123,7 @@ export function NewLineModal({ open, onOpenChange, sites, textProviders, imagePr
           ...(tipoArtigo === TIPO_AUTOMATICO ? { tipoAutomatico: true } : { tipoArtigo }),
           temas,
           intervaloMin,
+          ...(intervaloMin === INTERVALO_SEMANAL ? { diaSemana, horario } : {}),
           maxArtigos: maxArtigos ? Number(maxArtigos) : undefined,
           statusWp,
           promptCustomizado: promptCustomizado.trim() || undefined,
@@ -252,6 +257,18 @@ export function NewLineModal({ open, onOpenChange, sites, textProviders, imagePr
               </option>
             ))}
           </Select>
+          {intervaloMin === INTERVALO_SEMANAL && (
+            <div className="grid grid-cols-2 gap-4">
+              <Select label="Dia da semana *" value={diaSemana} onChange={(e) => setDiaSemana(Number(e.target.value))} required>
+                {DIAS_SEMANA.map((d, i) => (
+                  <option key={d} value={i}>
+                    {d}
+                  </option>
+                ))}
+              </Select>
+              <Input label="Horário *" type="time" value={horario} onChange={(e) => setHorario(e.target.value)} required />
+            </div>
+          )}
           <Input
             label="Máximo de artigos"
             type="number"

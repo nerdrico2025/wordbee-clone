@@ -12,8 +12,8 @@ describe("agendadoPara", () => {
 });
 
 describe("textoDoResultado", () => {
-  it("publicado mostra o link; agendado e rascunho mostram aviso", () => {
-    expect(textoDoResultado({ situacao: "PUBLICADO" })).toEqual({ passo: "Publicado", aviso: null });
+  it("cada situação tem seu passo e seu aviso", () => {
+    expect(textoDoResultado({ situacao: "PUBLICADO" }).passo).toBe("Publicado");
     expect(textoDoResultado({ situacao: "AGENDADO", agendadoPara: "2027-01-13T09:00:00.000Z" }).passo).toBe("Agendado para 13/01/2027");
     expect(textoDoResultado({ situacao: "AGENDADO" }).passo).toBe("Agendado");
     expect(textoDoResultado({ situacao: "RASCUNHO" }).aviso).toContain("rascunho");

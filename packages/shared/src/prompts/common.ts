@@ -68,6 +68,7 @@ export function buildTitleSuggestionPrompt(config: {
   tema: string;
   quantidade: number;
   titulosExistentes?: string[];
+  assuntoNovo?: boolean;
   noticia?: NoticiaReal;
 }): string {
   const partes = [
@@ -81,6 +82,9 @@ export function buildTitleSuggestionPrompt(config: {
   }
   if (config.titulosExistentes?.length) {
     partes.push(`Não repita nem parafraseie estes títulos já usados:\n${config.titulosExistentes.map((t) => `- ${t}`).join("\n")}`);
+    if (config.assuntoNovo) {
+      partes.push(`Escolha um assunto central que nenhum título acima trate: outra pessoa, outro evento, outra história. Mudar só o ângulo do mesmo assunto conta como repetição.`);
+    }
   }
   partes.push(`Responda APENAS com um JSON array de strings, sem markdown, sem explicação. Exemplo: ["Título 1", "Título 2"]`);
   return partes.join("\n\n");

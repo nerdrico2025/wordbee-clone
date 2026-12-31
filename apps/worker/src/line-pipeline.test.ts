@@ -814,3 +814,26 @@ describe("runProductionLine — notícias", () => {
     expect(generateArticle).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("runProductionLine — linha semanal", () => {
+  const terca = new Date("2027-01-05T11:00:00Z");
+  const LINHA = { ...BASE_LINE, intervaloMin: 10080, nextRunAt: terca };
+
+  it("5ª falha pausa sem perder o dia escolhido", async () => {
+    db.productionLine.findUnique.mockResolvedValue({ ...LINHA, consecutiveFailures: 4 });
+    db.titleQueueItem.findFirst.mockResolvedValue(null);
+    generateTitles.mockRejectedValue(new Error("x"));
+    await runProductionLine(fakeRedis as never, "line-1", noopLog);
+    expect(db.productionLine.update.mock.calls[0]![0].data).toMatchObject({ status: "PAUSADA", consecutiveFailures: 5, nextRunAt: new Date("2027-01-06T11:00:00Z") });
+  });
+
+  it("pede assunto novo no título; linha diária não", async () => {
+    generateTitles.mockRejectedValue(new Error("x"));
+    db.titleQueueItem.findFirst.mockResolvedValue(null);
+    for (const [intervaloMin, esperado] of [[10080, true], [1440, false]] as const) {
+      db.productionLine.findUnique.mockResolvedValue({ ...LINHA, intervaloMin });
+      await runProductionLine(fakeRedis as never, "line-1", noopLog);
+      expect(generateTitles.mock.lastCall![0].assuntoNovo).toBe(esperado);
+    }
+  });
+});

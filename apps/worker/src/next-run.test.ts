@@ -30,3 +30,14 @@ describe("computeNextRunAt", () => {
     expect(next).toBeLessThanOrEqual(1.1 * H);
   });
 });
+
+describe("computeNextRunAt — semanal", () => {
+  const segunda = new Date("2027-01-04T11:00:00Z");
+  it("sucesso volta ao mesmo dia e horário; falha tenta no dia seguinte", () => {
+    const agora = new Date("2027-01-04T11:03:00Z");
+    expect(computeNextRunAt(10080, segunda, agora).toISOString()).toBe("2027-01-11T11:00:00.000Z");
+    const terca = computeNextRunAt(10080, segunda, agora, { falhou: true });
+    expect(terca.toISOString()).toBe("2027-01-05T11:00:00.000Z");
+    expect(computeNextRunAt(10080, terca, new Date("2027-01-05T11:05:00Z"), { falhas: 1 }).toISOString()).toBe("2027-01-11T11:00:00.000Z");
+  });
+});

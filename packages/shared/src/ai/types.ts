@@ -18,6 +18,8 @@ export interface GenerateTitlesInput {
   tema: string;
   quantidade?: number;
   titulosExistentes?: string[];
+  /** Também não repete o assunto central (mesma pessoa, evento...) dos títulos existentes. */
+  assuntoNovo?: boolean;
   /** Obrigatória no tipo NOTICIAS: os títulos saem dela. */
   noticia?: NoticiaReal;
 }

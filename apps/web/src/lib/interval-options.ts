@@ -10,7 +10,13 @@ export const INTERVAL_OPTIONS = [
   { value: 360, label: "A cada 6h" },
   { value: 720, label: "A cada 12h" },
   { value: 1440, label: "1x por dia (24h)" },
+  { value: 10080, label: "1x por semana" },
 ] as const;
+
+/** Igual a SEMANAL_INTERVAL_MIN de @wordbee/shared, que não entra no código do navegador. */
+export const INTERVALO_SEMANAL = 10080;
+
+export const DIAS_SEMANA = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado"] as const;
 
 export function formatInterval(minutes: number): string {
   const found = INTERVAL_OPTIONS.find((o) => o.value === minutes);
