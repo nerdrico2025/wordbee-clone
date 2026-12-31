@@ -16,6 +16,7 @@ import {
   pesquisarNoticia,
   gerarArtigoDeNoticia,
   tituloFinal,
+  SEMANAL_INTERVAL_MIN,
   NoticiaError,
   AiProviderError,
   WordPressError,
@@ -236,7 +237,7 @@ async function runProductionLineInner(redis: Redis, lineId: string, log: LogFn):
     const usados = await getUsedTitles(lineId);
     try {
       const sugestoes = await withProviderSlot(redis, line.iaTexto, () =>
-        textProvider.generateTitles({ tipo, tema, quantidade: 1, titulosExistentes: usados, noticia })
+        textProvider.generateTitles({ tipo, tema, quantidade: 1, titulosExistentes: usados, noticia, assuntoNovo: line.intervaloMin === SEMANAL_INTERVAL_MIN })
       );
       titulo = sugestoes[0] ?? `${tema} — ${new Date().toLocaleDateString("pt-BR")}`;
     } catch (err) {
@@ -258,7 +259,11 @@ async function runProductionLineInner(redis: Redis, lineId: string, log: LogFn):
     log({ lineId, event: "idempotencia_ja_publicado", detail: existingArticle.id });
     await prisma.productionLine.update({
       where: { id: lineId },
-      data: { nextRunAt: computeNextRunAt(line.intervaloMin, line.nextRunAt) },
+      data: {
+        nextRunAt: computeNextRunAt(line.intervaloMin, line.nextRunAt, new Date(), { falhas: line.consecutiveFailures }),
+        // O dia da linha semanal é contado a partir das falhas (ver semanal.ts).
+        ...(line.intervaloMin === SEMANAL_INTERVAL_MIN ? { consecutiveFailures: 0 } : {}),
+      },
     });
     return;
   }
@@ -414,7 +419,7 @@ async function runProductionLineInner(redis: Redis, lineId: string, log: LogFn):
       lastRunAt: new Date(),
       ...(atingiuMaximo
         ? { status: "CONCLUIDA", pauseReason: "Máximo de artigos atingido.", nextRunAt: null }
-        : { nextRunAt: computeNextRunAt(line.intervaloMin, line.nextRunAt) }),
+        : { nextRunAt: computeNextRunAt(line.intervaloMin, line.nextRunAt, new Date(), { falhas: line.consecutiveFailures }) }),
     },
   });
 
@@ -434,7 +439,7 @@ async function handleDeterministicFailure(
 ): Promise<void> {
   const consecutiveFailures = currentFailures + 1;
   const shouldPause = consecutiveFailures >= CONSECUTIVE_FAILURES_TO_PAUSE;
-  const nextRunAt = computeNextRunAt(intervaloMin, previousNextRunAt);
+  const nextRunAt = computeNextRunAt(intervaloMin, previousNextRunAt, new Date(), { falhou: true });
 
   await prisma.productionLine.update({
     where: { id: lineId },
@@ -442,7 +447,7 @@ async function handleDeterministicFailure(
       consecutiveFailures,
       lastRunAt: new Date(),
       ...(shouldPause
-        ? { status: "PAUSADA", pauseReason: `Pausada após ${consecutiveFailures} falhas consecutivas: ${message}`, nextRunAt: null }
+        ? { status: "PAUSADA", pauseReason: `Pausada após ${consecutiveFailures} falhas consecutivas: ${message}`, nextRunAt: intervaloMin === SEMANAL_INTERVAL_MIN ? nextRunAt : null }
         : { nextRunAt }),
     },
   });
@@ -553,7 +558,7 @@ async function replenishTitleQueue(
   }
   const usados = await getUsedTitles(lineId);
   const sugestoes = await withProviderSlot(redis, iaTexto, () =>
-    textProvider.generateTitles({ tipo: tipo ?? tipoArtigo, tema, quantidade: 1, titulosExistentes: usados })
+    textProvider.generateTitles({ tipo: tipo ?? tipoArtigo, tema, quantidade: 1, titulosExistentes: usados, assuntoNovo: intervaloMin === SEMANAL_INTERVAL_MIN })
   );
   const titulo = sugestoes[0];
   if (!titulo) return;

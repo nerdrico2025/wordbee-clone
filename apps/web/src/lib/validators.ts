@@ -93,7 +93,7 @@ export const generateArticleSchema = z.object({
   statusWp: z.enum(["PUBLISH", "DRAFT"]),
 });
 
-const INTERVALOS_MIN = [10, 15, 20, 30, 45, 60, 120, 180, 360, 720, 1440] as const;
+const INTERVALOS_MIN = [10, 15, 20, 30, 45, 60, 120, 180, 360, 720, 1440, 10080] as const;
 
 export const createProductionLineSchema = z.object({
   nome: z.string().min(1, "Informe o nome da linha."),
@@ -112,6 +112,9 @@ export const createProductionLineSchema = z.object({
     .array(z.string().min(1))
     .min(1, "Informe ao menos um tema."),
   intervaloMin: z.number().int().refine((v) => (INTERVALOS_MIN as readonly number[]).includes(v), "Intervalo inválido."),
+  // Só na linha semanal: dia (0 = domingo) e horário de Brasília.
+  diaSemana: z.number().int().min(0).max(6).optional(),
+  horario: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Horário inválido.").optional(),
   maxArtigos: z.number().int().positive().optional(),
   statusWp: z.enum(["PUBLISH", "DRAFT"]),
   promptCustomizado: z.string().optional(),
@@ -119,6 +122,9 @@ export const createProductionLineSchema = z.object({
 }).superRefine((data, ctx) => {
   if (!data.tipoAutomatico && !data.tipoArtigo) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["tipoArtigo"], message: "Selecione o tipo de artigo." });
+  }
+  if (data.intervaloMin === 10080 && (data.diaSemana === undefined || !data.horario)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["diaSemana"], message: "Escolha o dia e o horário da linha semanal." });
   }
 });
 

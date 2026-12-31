@@ -67,9 +67,9 @@ function textFromResponse(json: GeminiResponse): string {
 
 export function createGeminiTextProvider(apiKey: string, model: string = resolveModelId("text", "GEMINI")): TextProvider {
   return {
-    async generateTitles({ tipo, tema, quantidade = 5, titulosExistentes, noticia }: GenerateTitlesInput) {
+    async generateTitles({ tipo, tema, quantidade = 5, titulosExistentes, noticia, assuntoNovo }: GenerateTitlesInput) {
       const config = ARTICLE_TYPE_PROMPTS[tipo];
-      const prompt = buildTitleSuggestionPrompt({ tipoLabel: config.label, tema, quantidade, titulosExistentes, noticia });
+      const prompt = buildTitleSuggestionPrompt({ tipoLabel: config.label, tema, quantidade, titulosExistentes, noticia, assuntoNovo });
       const json = await generateContent(apiKey, model, undefined, [{ text: prompt }]);
       return parseJsonArrayResponse(textFromResponse(json), PROVIDER);
     },

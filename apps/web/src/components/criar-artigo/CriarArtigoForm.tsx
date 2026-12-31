@@ -303,7 +303,7 @@ export function CriarArtigoForm({ sites, textProviders: textProvidersIniciais, i
             </p>
           )}
 
-          {resultado && textoDoResultado(resultado).aviso && (
+          {resultado && (
             <p className="mt-4 text-sm text-zinc-600 dark:text-zinc-300">{textoDoResultado(resultado).aviso}</p>
           )}
 

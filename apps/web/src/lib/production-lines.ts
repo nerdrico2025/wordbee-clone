@@ -9,6 +9,9 @@ import {
   pickLeastRecentlyUsedTema,
   recentArticleTypes,
   AUTO_ARTICLE_TYPE_FALLBACK,
+  SEMANAL_INTERVAL_MIN,
+  primeiroDisparoSemanal,
+  proximoDisparoSemanal,
 } from "@wordbee/shared";
 import { getDecryptedApiKey } from "@/lib/api-keys";
 import { getAiModelSettings } from "@/lib/ai-model-settings";
@@ -61,6 +64,9 @@ export interface CreateProductionLineInput {
   tipoAutomatico?: boolean;
   temas: string[];
   intervaloMin: number;
+  /** Linha semanal: 0 = domingo, e horário "HH:mm" de Brasília. */
+  diaSemana?: number;
+  horario?: string;
   maxArtigos?: number;
   statusWp: "PUBLISH" | "DRAFT";
   promptCustomizado?: string;
@@ -99,7 +105,10 @@ export async function createProductionLine(userId: string, input: CreateProducti
       promptCustomizado: input.promptCustomizado,
       rateLimitBehavior: input.rateLimitBehavior ?? "ADIAR",
       status: "ATIVA",
-      nextRunAt: new Date(),
+      nextRunAt:
+        input.intervaloMin === SEMANAL_INTERVAL_MIN && input.diaSemana !== undefined && input.horario
+          ? primeiroDisparoSemanal(input.diaSemana, input.horario)
+          : new Date(),
     },
     include: WP_SITE_INCLUDE,
   });
@@ -131,7 +140,9 @@ export async function resumeProductionLine(userId: string, lineId: string) {
     throw new Error("Esta linha já atingiu o máximo de artigos configurado.");
   }
 
-  const nextRunAt = new Date();
+  // Semanal retoma no dia escolhido, não na hora do clique.
+  const nextRunAt =
+    line.intervaloMin === SEMANAL_INTERVAL_MIN && line.nextRunAt ? proximoDisparoSemanal(line.nextRunAt, line.consecutiveFailures) : new Date();
   const updated = await prisma.productionLine.update({
     where: { id: lineId },
     data: { status: "ATIVA", pauseReason: null, consecutiveFailures: 0, nextRunAt },
@@ -219,6 +230,7 @@ export async function generateTitlesForLine(userId: string, lineId: string, quan
       tema,
       quantidade: 1,
       titulosExistentes: [...titulosExistentes, ...novosTitulos.map((n) => n.titulo)],
+      assuntoNovo: line.intervaloMin === SEMANAL_INTERVAL_MIN,
     });
     const titulo = sugestoes[0];
     if (titulo) novosTitulos.push({ titulo, tema, tipo });

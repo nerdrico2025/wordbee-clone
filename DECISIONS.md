@@ -51,6 +51,15 @@ Fonte original: `distribuicao-wordbee-especificacao.md` §7 e `plano-acao-claude
 
 ---
 
+## Linha semanal contínua (2026-12-31)
+
+- **Pedido**: a linha do AJAX deve ser contínua. O maior intervalo era 24h, então só dava para fazer 1 por semana limitando o total.
+- **Intervalo novo**: "1x por semana" (10080 min), com dia e horário de Brasília na criação. Pausar e retomar mantém o dia escolhido.
+- **Sem migration**: o dia não tem coluna. Vale `next_run_at = dia escolhido + consecutive_failures dias` (`packages/shared/src/semanal.ts`). Uma falha adia 1 dia em vez de perder a semana, e o sucesso desconta as falhas e volta ao dia certo. Quem mexer em `next_run_at` ou `consecutive_failures` de linha semanal precisa manter essa conta.
+- **Assunto novo**: em linha semanal o pedido de título proíbe repetir o assunto central (pessoa, evento) de qualquer título já usado na linha, não só o texto. As outras linhas recebem o mesmo pedido de antes.
+
+---
+
 ## Notícias reais e situação de verdade na tela (2026-12-31)
 
 - **Problema**: o tipo NOTICIAS só mandava tema e título ao modelo, que não acessa a internet. Ele inventou um torneio, um campeão e declarações. A tela marcava "Publicando" mesmo depois de terminar e dava um link que não abria, porque o site tinha agendado o artigo.
