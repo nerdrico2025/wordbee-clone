@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/Button";
 import { HistoricoFilters } from "@/components/historico/HistoricoFilters";
 import { ResendButton } from "@/components/historico/ResendButton";
 import { ARTICLE_TYPE_OPTIONS } from "@/lib/article-type-options";
+import { agendadoPara } from "@/lib/publicacao";
 import type { HistoricoArticle, HistoricoFiltersValue } from "@/lib/historico-types";
 
 const TYPE_LABELS = Object.fromEntries(ARTICLE_TYPE_OPTIONS.map((t) => [t.value, t.label]));
@@ -91,6 +92,7 @@ export function HistoricoClient({ articles, total, page, pageSize, sites, lines 
 
 function ArticleRow({ article }: { article: HistoricoArticle }) {
   const router = useRouter();
+  const agendado = agendadoPara(article.status, article.publishedAt);
   return (
     <tr className="border-b border-zinc-50 last:border-0 dark:border-graphite-700/40">
       <td className="max-w-xs truncate px-4 py-3 font-medium text-zinc-900 dark:text-white">
@@ -106,11 +108,13 @@ function ArticleRow({ article }: { article: HistoricoArticle }) {
       </td>
       <td className="px-4 py-3 text-zinc-500 dark:text-zinc-400">{formatDateTime(article.createdAt)}</td>
       <td className="px-4 py-3">
-        <Badge variant={STATUS_BADGE[article.status] ?? "neutral"}>{STATUS_LABEL[article.status] ?? article.status}</Badge>
+        <Badge variant={agendado ? "warning" : (STATUS_BADGE[article.status] ?? "neutral")}>
+          {agendado ? `Agendado para ${agendado}` : (STATUS_LABEL[article.status] ?? article.status)}
+        </Badge>
       </td>
       <td className="px-4 py-3">
         <div className="flex items-center gap-2">
-          {article.wpUrl && (
+          {article.wpUrl && !agendado && (
             <a href={article.wpUrl} target="_blank" rel="noreferrer" className="flex items-center gap-1 text-xs font-medium text-primary-600 hover:underline">
               Ver no blog <ExternalLink className="h-3 w-3" />
             </a>

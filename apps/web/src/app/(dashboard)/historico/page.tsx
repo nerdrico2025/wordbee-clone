@@ -59,6 +59,7 @@ export default async function HistoricoPage({
         wpUrl: a.wpUrl,
         erroMsg: a.erroMsg,
         createdAt: a.createdAt.toISOString(),
+        publishedAt: a.publishedAt?.toISOString() ?? null,
         ...toHistoricoModelos(a, nomesModelos),
       }))}
       total={total}

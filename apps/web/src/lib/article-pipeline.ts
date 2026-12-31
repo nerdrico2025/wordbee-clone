@@ -1,6 +1,6 @@
 import "server-only";
 import { prisma } from "@wordbee/db";
-import type { AiProviderName, ArticleTypeSlug } from "@wordbee/shared";
+import type { AiProviderName, ArticleTypeSlug, NoticiaReal, WpCreatePostResult } from "@wordbee/shared";
 import {
   createTextProvider,
   createImageProvider,
@@ -10,6 +10,10 @@ import {
   uploadMedia,
   createPost,
   listCategories,
+  camposDaPublicacao,
+  pesquisarNoticia,
+  gerarArtigoDeNoticia,
+  tituloFinal,
 } from "@wordbee/shared";
 import { getDecryptedApiKey } from "@/lib/api-keys";
 import { getSiteCredentials } from "@/lib/wp-sites";
@@ -29,6 +33,8 @@ export interface UnitPipelineParams {
 }
 
 export type PipelineEvent =
+  | { step: "noticia"; status: "start" }
+  | { step: "noticia"; status: "done"; acontecimento: string; veiculos: string[] }
   | { step: "titulo"; status: "start" }
   | { step: "titulo"; status: "done"; titulo: string }
   | { step: "conteudo"; status: "start" }
@@ -36,7 +42,7 @@ export type PipelineEvent =
   | { step: "imagem"; status: "start" }
   | { step: "imagem"; status: "done" }
   | { step: "publicando"; status: "start" }
-  | { step: "publicando"; status: "done"; articleId: string; wpUrl: string }
+  | { step: "publicando"; status: "done"; articleId: string; wpUrl: string; situacao: WpCreatePostResult["situacao"]; agendadoPara?: string }
   | { step: string; status: "error"; message: string };
 
 function buildImagePrompt(titulo: string, tema: string): string {
@@ -62,12 +68,27 @@ export async function* runUnitArticlePipeline(params: UnitPipelineParams): Async
   const textProvider = createTextProvider(params.iaTexto, textKey, modeloTexto);
   const imageProvider = createImageProvider(params.iaImagem, imageKey, modeloImagem);
 
+  // 0. Notícia: acha um acontecimento real antes de qualquer texto.
+  let noticia: NoticiaReal | undefined;
+  let chaveBusca: string | null = null;
+  if (params.tipo === "NOTICIAS") {
+    yield { step: "noticia", status: "start" };
+    try {
+      chaveBusca = await getDecryptedApiKey(params.userId, "OPENROUTER", "TEXTO");
+      noticia = await pesquisarNoticia(chaveBusca, { tema: params.tema, titulo: params.titulo });
+    } catch (err) {
+      yield { step: "noticia", status: "error", message: toUserMessage(err) };
+      return;
+    }
+    yield { step: "noticia", status: "done", acontecimento: noticia.acontecimento, veiculos: [...new Set(noticia.fontes.map((f) => f.veiculo))] };
+  }
+
   // 1. Título
   yield { step: "titulo", status: "start" };
   let titulo = params.titulo?.trim();
   try {
     if (!titulo) {
-      const sugestoes = await textProvider.generateTitles({ tipo: params.tipo, tema: params.tema, quantidade: 1 });
+      const sugestoes = await textProvider.generateTitles({ tipo: params.tipo, tema: params.tema, quantidade: 1, noticia });
       titulo = sugestoes[0];
       if (!titulo) throw new AiProviderError("unknown", params.iaTexto.toLowerCase(), "nenhum título sugerido");
     }
@@ -109,13 +130,14 @@ export async function* runUnitArticlePipeline(params: UnitPipelineParams): Async
   let finalTitulo = titulo;
   let slug: string;
   try {
-    const gerado = await textProvider.generateArticle({ tipo: params.tipo, tema: params.tema, titulo, promptCustomizado: params.promptCustomizado });
+    const entrada = { tipo: params.tipo, tema: params.tema, titulo, promptCustomizado: params.promptCustomizado };
+    const gerado = noticia
+      ? await gerarArtigoDeNoticia(textProvider, chaveBusca!, { ...entrada, noticia })
+      : await textProvider.generateArticle(entrada);
     contentHtml = gerado.contentHtml;
     excerpt = gerado.excerpt;
     slug = gerado.slug;
-    if (gerado.metaTitle && gerado.metaTitle.length > 0 && gerado.metaTitle.length <= 60) {
-      finalTitulo = gerado.metaTitle;
-    }
+    finalTitulo = tituloFinal(params.tipo, titulo, gerado.metaTitle);
   } catch (err) {
     yield await fail("conteudo", err);
     return;
@@ -155,15 +177,10 @@ export async function* runUnitArticlePipeline(params: UnitPipelineParams): Async
 
     await prisma.article.update({
       where: { id: article.id },
-      data: {
-        wpPostId: post.id,
-        wpUrl: post.link,
-        status: params.statusWp === "PUBLISH" ? "PUBLICADO" : "RASCUNHO",
-        publishedAt: new Date(),
-      },
+      data: camposDaPublicacao(post),
     });
 
-    yield { step: "publicando", status: "done", articleId: article.id, wpUrl: post.link };
+    yield { step: "publicando", status: "done", articleId: article.id, wpUrl: post.link, situacao: post.situacao, agendadoPara: post.agendadoPara?.toISOString() };
   } catch (err) {
     yield await fail("publicando", err);
   }
@@ -199,16 +216,19 @@ export async function resendArticle(userId: string, articleId: string): Promise<
       if (!textKey) throw new AiProviderError("invalid_key", article.iaTexto.toLowerCase(), "chave não configurada");
       const modeloTexto = resolveModelId("text", article.iaTexto, modelSettings);
       const textProvider = createTextProvider(article.iaTexto, textKey, modeloTexto);
-      const gerado = await textProvider.generateArticle({
-        tipo: article.tipo,
-        tema: article.tema ?? titulo,
-        titulo,
-        promptCustomizado: article.promptCustomizado ?? undefined,
-      });
+      const entrada = { tipo: article.tipo, tema: article.tema ?? titulo, titulo, promptCustomizado: article.promptCustomizado ?? undefined };
+      let gerado;
+      if (article.tipo === "NOTICIAS") {
+        const chaveBusca = await getDecryptedApiKey(userId, "OPENROUTER", "TEXTO");
+        const noticia = await pesquisarNoticia(chaveBusca, { tema: entrada.tema, titulo });
+        gerado = await gerarArtigoDeNoticia(textProvider, chaveBusca!, { ...entrada, noticia });
+      } else {
+        gerado = await textProvider.generateArticle(entrada);
+      }
       contentHtml = gerado.contentHtml;
       excerpt = gerado.excerpt;
       slug = gerado.slug;
-      if (gerado.metaTitle && gerado.metaTitle.length > 0 && gerado.metaTitle.length <= 60) titulo = gerado.metaTitle;
+      titulo = tituloFinal(article.tipo, titulo, gerado.metaTitle);
       await prisma.article.update({ where: { id: article.id }, data: { titulo, contentHtml, excerpt, slug, modeloTexto } });
     }
 
@@ -259,10 +279,7 @@ export async function resendArticle(userId: string, articleId: string): Promise<
     await prisma.article.update({
       where: { id: article.id },
       data: {
-        wpPostId: post.id,
-        wpUrl: post.link,
-        status: article.wpStatusAlvo === "DRAFT" ? "RASCUNHO" : "PUBLICADO",
-        publishedAt: new Date(),
+        ...camposDaPublicacao(post),
         erroMsg: null,
       },
     });

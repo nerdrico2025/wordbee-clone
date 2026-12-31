@@ -23,10 +23,10 @@ export async function POST(req: NextRequest) {
 
   const artigo = await prisma.article.findFirst({
     where: { id: parsed.data.articleId, userId: session.user.id },
-    select: { id: true, status: true, wpUrl: true, wpSiteId: true, tema: true },
+    select: { id: true, status: true, wpUrl: true, wpSiteId: true, tema: true, publishedAt: true },
   });
   if (!artigo) return NextResponse.json({ error: "Artigo não encontrado." }, { status: 404 });
-  if (artigo.status !== "PUBLICADO" || !artigo.wpUrl) {
+  if (artigo.status !== "PUBLICADO" || !artigo.wpUrl || (artigo.publishedAt && artigo.publishedAt > new Date())) {
     return NextResponse.json({ error: "Só artigos publicados podem virar pacote de distribuição." }, { status: 400 });
   }
 

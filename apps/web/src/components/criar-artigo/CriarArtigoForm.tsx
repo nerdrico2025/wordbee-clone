@@ -13,6 +13,7 @@ import { ARTICLE_TYPE_OPTIONS, type ArticleTypeValue } from "@/lib/article-type-
 import type { CategoryOption, ProviderOption, ProviderValue, SiteOption } from "@/lib/criar-artigo-types";
 import { ActiveModelHint } from "@/components/ai-models/ActiveModelHint";
 import { useActiveModels } from "@/components/ai-models/useActiveModels";
+import { textoDoResultado, type ResultadoPublicacao } from "@/lib/publicacao";
 import { withActiveModels } from "@/components/ai-models/active-models-logic";
 
 interface Props {
@@ -49,6 +50,8 @@ export function CriarArtigoForm({ sites, textProviders: textProvidersIniciais, i
   const [generating, setGenerating] = useState(false);
   const [progress, setProgress] = useState<Record<string, StepState>>({});
   const [resultLink, setResultLink] = useState<string | null>(null);
+  const [resultado, setResultado] = useState<ResultadoPublicacao | null>(null);
+  const [noticia, setNoticia] = useState<{ acontecimento: string; veiculos: string[] } | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
@@ -88,6 +91,8 @@ export function CriarArtigoForm({ sites, textProviders: textProvidersIniciais, i
     setGenerating(true);
     setErrorMessage(null);
     setResultLink(null);
+    setResultado(null);
+    setNoticia(null);
     setProgress({});
 
     try {
@@ -141,10 +146,15 @@ export function CriarArtigoForm({ sites, textProviders: textProvidersIniciais, i
       setProgress((prev) => ({ ...prev, [event.step]: "active" }));
     } else if (event.status === "done") {
       setProgress((prev) => ({ ...prev, [event.step]: "done" }));
+      if (event.step === "noticia") {
+        setNoticia({ acontecimento: String(event.acontecimento ?? ""), veiculos: Array.isArray(event.veiculos) ? event.veiculos.map(String) : [] });
+      }
       if (event.step === "titulo" && typeof event.titulo === "string") setTitulo(event.titulo);
       if (event.step === "publicando" && typeof event.wpUrl === "string") {
+        const fim = { situacao: event.situacao, agendadoPara: event.agendadoPara } as ResultadoPublicacao;
         setResultLink(event.wpUrl);
-        toast({ title: "Artigo gerado com sucesso!", variant: "success" });
+        setResultado(fim);
+        toast({ title: "Artigo gerado com sucesso!", description: textoDoResultado(fim).passo, variant: "success" });
       }
     } else if (event.status === "error") {
       setProgress((prev) => ({ ...prev, [event.step]: "error" }));
@@ -218,6 +228,11 @@ export function CriarArtigoForm({ sites, textProviders: textProvidersIniciais, i
                   </option>
                 ))}
               </Select>
+              {tipo === "NOTICIAS" && (
+                <p className="text-xs text-zinc-500 sm:col-span-2">
+                  O Wordbee procura na internet uma notícia real dos últimos 30 dias, confirmada em pelo menos 2 veículos, e escreve só com o que está nelas. Se não achar, não publica nada.
+                </p>
+              )}
             </div>
 
             <Input label="Tema" placeholder="Ex: Receitas fit" value={tema} onChange={(e) => setTema(e.target.value)} required />
@@ -273,7 +288,13 @@ export function CriarArtigoForm({ sites, textProviders: textProvidersIniciais, i
           {Object.keys(progress).length === 0 && !generating ? (
             <p className="text-sm text-zinc-500">Preencha o formulário e clique em &quot;Gerar Artigo&quot;.</p>
           ) : (
-            <ProgressSteps progress={progress} />
+            <ProgressSteps progress={progress} textoFinal={resultado ? textoDoResultado(resultado).passo : undefined} />
+          )}
+
+          {noticia && (
+            <p className="mt-4 text-xs text-zinc-500">
+              {noticia.acontecimento} <span className="text-zinc-400">Fontes: {noticia.veiculos.join(", ")}.</span>
+            </p>
           )}
 
           {errorMessage && (
@@ -282,7 +303,11 @@ export function CriarArtigoForm({ sites, textProviders: textProvidersIniciais, i
             </p>
           )}
 
-          {resultLink && (
+          {resultado && textoDoResultado(resultado).aviso && (
+            <p className="mt-4 text-sm text-zinc-600 dark:text-zinc-300">{textoDoResultado(resultado).aviso}</p>
+          )}
+
+          {resultLink && resultado?.situacao === "PUBLICADO" && (
             <a
               href={resultLink}
               target="_blank"

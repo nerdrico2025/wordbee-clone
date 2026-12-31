@@ -14,6 +14,7 @@ import {
   Facebook,
   MousePointerClick,
 } from "lucide-react";
+import { agendadoPara } from "@/lib/publicacao";
 import { prisma } from "@wordbee/db";
 import { getWorkerHealth } from "@wordbee/shared";
 import { getCurrentSession } from "@/lib/auth";
@@ -61,8 +62,8 @@ export default async function DashboardPage() {
     cliquesLinks,
     temDistribuicaoConfigurada,
   ] = await Promise.all([
-    prisma.article.count({ where: { userId, status: "PUBLICADO" } }),
-    prisma.article.count({ where: { userId, status: "PUBLICADO", publishedAt: { gte: inicioMes } } }),
+    prisma.article.count({ where: { userId, status: "PUBLICADO", publishedAt: { lte: new Date() } } }),
+    prisma.article.count({ where: { userId, status: "PUBLICADO", publishedAt: { gte: inicioMes, lte: new Date() } } }),
     prisma.wpSite.count({ where: { userId } }),
     prisma.titleQueueItem.count({ where: { line: { userId }, status: "NA_FILA", previstoPara: { lte: em24h } } }),
     prisma.productionLine.count({ where: { userId, status: "ATIVA" } }),
@@ -261,7 +262,10 @@ export default async function DashboardPage() {
                         <span className="text-xs text-zinc-400">{a.wpSite.nome}</span>
                       </div>
                     </div>
-                    {a.wpUrl && (
+                    {agendadoPara(a.status, a.publishedAt?.toISOString() ?? null) && (
+                      <span className="shrink-0 text-xs text-zinc-400">Agendado para {agendadoPara(a.status, a.publishedAt!.toISOString())}</span>
+                    )}
+                    {a.wpUrl && !agendadoPara(a.status, a.publishedAt?.toISOString() ?? null) && (
                       <a
                         href={a.wpUrl}
                         target="_blank"

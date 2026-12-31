@@ -1,6 +1,7 @@
 import { CheckCircle2, ExternalLink } from "lucide-react";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card";
 import type { LineArticleSummary } from "@/lib/production-line-types";
+import { agendadoPara } from "@/lib/publicacao";
 import { ARTICLE_TYPE_OPTIONS } from "@/lib/article-type-options";
 
 const TYPE_LABELS: Record<string, string> = Object.fromEntries(ARTICLE_TYPE_OPTIONS.map((t) => [t.value, t.label]));
@@ -29,11 +30,11 @@ export function PublishedArticlesSection({ articles, showTipo = false }: { artic
                   <div className="min-w-0">
                     <p className="truncate text-sm font-medium text-zinc-900 dark:text-white">{a.titulo}</p>
                     <p className="text-xs text-zinc-400">
-                      {showTipo && `${TYPE_LABELS[a.tipo] ?? a.tipo} · `}Publicado em {formatDateTime(a.publishedAt)}
+                      {showTipo && `${TYPE_LABELS[a.tipo] ?? a.tipo} · `}{agendadoPara("PUBLICADO", a.publishedAt) ? "Agendado para" : "Publicado em"} {formatDateTime(a.publishedAt)}
                     </p>
                   </div>
                 </div>
-                {a.wpUrl && (
+                {a.wpUrl && !agendadoPara("PUBLICADO", a.publishedAt) && (
                   <a
                     href={a.wpUrl}
                     target="_blank"

@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { Redis } from "ioredis";
 import { prisma } from "@wordbee/db";
-import type { AiProviderName, ArticleTypeSlug } from "@wordbee/shared";
+import type { AiProviderName, ArticleTypeSlug, NoticiaReal } from "@wordbee/shared";
 import {
   createTextProvider,
   createImageProvider,
@@ -12,6 +12,11 @@ import {
   pickLeastRecentlyUsedTema,
   recentArticleTypes,
   getStorageDriver,
+  camposDaPublicacao,
+  pesquisarNoticia,
+  gerarArtigoDeNoticia,
+  tituloFinal,
+  NoticiaError,
   AiProviderError,
   WordPressError,
   IMAGE_PROVIDERS,
@@ -155,7 +160,7 @@ async function runProductionLineInner(redis: Redis, lineId: string, log: LogFn):
   const imageProvider = createImageProvider(line.iaImagem as AiProviderName, imageKey, modeloImagem);
 
   // 1. Resolve o título: o próximo da fila, ou gera um novo evitando duplicados.
-  const titleItem = await prisma.titleQueueItem.findFirst({
+  let titleItem = await prisma.titleQueueItem.findFirst({
     where: { lineId, status: "NA_FILA" },
     orderBy: { previstoPara: "asc" },
   });
@@ -188,6 +193,42 @@ async function runProductionLineInner(redis: Redis, lineId: string, log: LogFn):
     }
   }
 
+  // Notícia: acha um acontecimento real antes de qualquer texto. Título da fila
+  // sem notícia que o confirme é descartado e a linha segue pelo tema.
+  let noticia: NoticiaReal | undefined;
+  let chaveBusca: string | null = null;
+  if (tipo === "NOTICIAS") {
+    try {
+      chaveBusca = await getDecryptedApiKey(line.userId, "OPENROUTER", "TEXTO");
+      const evitar = await getUsedTitles(lineId);
+      const pesquisar = (tituloPedido?: string) =>
+        withProviderSlot(redis, "OPENROUTER", () =>
+          pesquisarNoticia(chaveBusca, { tema, titulo: tituloPedido, evitar: evitar.filter((t) => t !== tituloPedido) })
+        );
+      if (titleItem) {
+        try {
+          noticia = await pesquisar(titleItem.titulo);
+        } catch (err) {
+          if (!(err instanceof NoticiaError) || !chaveBusca) throw err;
+          await prisma.titleQueueItem.update({ where: { id: titleItem.id }, data: { status: "DESCARTADO" } });
+          log({ lineId, event: "titulo_sem_noticia_real", detail: titleItem.titulo });
+          titleItem = null;
+        }
+      }
+      noticia ??= await pesquisar();
+      log({ lineId, event: "noticia_encontrada", detail: noticia.acontecimento });
+    } catch (err) {
+      if (isRateLimit(err)) {
+        await handleRateLimit(line.id, line.rateLimitBehavior);
+        log({ lineId, event: "rate_limit_noticia" });
+        return;
+      }
+      await handleDeterministicFailure(line.id, line.consecutiveFailures, toUserMessage(err), line.intervaloMin, line.nextRunAt);
+      log({ lineId, event: "falha_noticia", detail: toUserMessage(err) });
+      return;
+    }
+  }
+
   let titulo: string;
   if (titleItem) {
     titulo = titleItem.titulo;
@@ -195,7 +236,7 @@ async function runProductionLineInner(redis: Redis, lineId: string, log: LogFn):
     const usados = await getUsedTitles(lineId);
     try {
       const sugestoes = await withProviderSlot(redis, line.iaTexto, () =>
-        textProvider.generateTitles({ tipo, tema, quantidade: 1, titulosExistentes: usados })
+        textProvider.generateTitles({ tipo, tema, quantidade: 1, titulosExistentes: usados, noticia })
       );
       titulo = sugestoes[0] ?? `${tema} — ${new Date().toLocaleDateString("pt-BR")}`;
     } catch (err) {
@@ -269,18 +310,14 @@ async function runProductionLineInner(redis: Redis, lineId: string, log: LogFn):
       if (!contentHtml) {
         // Tipo do ARTIGO (gravado na criação): nova tentativa reaproveita.
         const tipoArtigo = (fresh.tipo ?? tipo) as ArticleTypeSlug;
+        const entrada = { tipo: tipoArtigo, tema, titulo, promptCustomizado: line.promptCustomizado ?? undefined };
         const gerado = await withProviderSlot(redis, line.iaTexto, () =>
-          textProvider.generateArticle({
-            tipo: tipoArtigo,
-            tema,
-            titulo,
-            promptCustomizado: line.promptCustomizado ?? undefined,
-          })
+          noticia ? gerarArtigoDeNoticia(textProvider, chaveBusca!, { ...entrada, noticia }) : textProvider.generateArticle(entrada)
         );
         contentHtml = gerado.contentHtml;
         excerpt = gerado.excerpt;
         slug = gerado.slug;
-        if (gerado.metaTitle && gerado.metaTitle.length > 0 && gerado.metaTitle.length <= 60) finalTitulo = gerado.metaTitle;
+        finalTitulo = tituloFinal(tipoArtigo, titulo, gerado.metaTitle);
         await prisma.article.update({ where: { id: article.id }, data: { titulo: finalTitulo, contentHtml, excerpt, slug, modeloTexto } });
       }
 
@@ -331,10 +368,7 @@ async function runProductionLineInner(redis: Redis, lineId: string, log: LogFn):
       await prisma.article.update({
         where: { id: article.id },
         data: {
-          wpPostId: post.id,
-          wpUrl: post.link,
-          status: line.statusWp === "DRAFT" ? "RASCUNHO" : "PUBLICADO",
-          publishedAt: new Date(),
+          ...camposDaPublicacao(post),
           erroMsg: null,
         },
       });
@@ -505,6 +539,8 @@ async function replenishTitleQueue(
 ): Promise<void> {
   const line = await prisma.productionLine.findUnique({ where: { id: lineId } });
   if (!line || line.status !== "ATIVA") return;
+  // Notícia não entra na fila: o título envelheceria até o dia de publicar.
+  if (line.tipoArtigo === "NOTICIAS" && !line.tipoAutomatico) return;
 
   const queueCount = await prisma.titleQueueItem.count({ where: { lineId, status: "NA_FILA" } });
   if (queueCount >= 3) return;

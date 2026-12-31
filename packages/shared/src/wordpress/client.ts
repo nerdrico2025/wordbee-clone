@@ -45,6 +45,10 @@ export interface WpCreatePostInput {
 export interface WpCreatePostResult {
   id: number;
   link: string;
+  /** O que o site fez de fato: pode agendar ou guardar como rascunho mesmo com "publish" pedido. */
+  situacao: "PUBLICADO" | "AGENDADO" | "RASCUNHO";
+  /** Só quando AGENDADO e o site informou a data. */
+  agendadoPara?: Date;
 }
 
 const USER_AGENT = "WordbeeClone/1.0 (+uso-pessoal)";
@@ -158,6 +162,33 @@ export async function createPost(creds: WpSiteCredentials, input: WpCreatePostIn
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  const json = (await res.json()) as { id: number; link: string };
-  return { id: json.id, link: json.link };
+  const json = (await res.json()) as { id: number; link: string; status?: string; date?: string; date_gmt?: string };
+  return { id: json.id, link: json.link, ...lerSituacao(json, input.status) };
+}
+
+/** Sites que não devolvem `status` contam como o que foi pedido. */
+function lerSituacao(
+  post: { status?: string; date?: string; date_gmt?: string },
+  pedido: "publish" | "draft"
+): Pick<WpCreatePostResult, "situacao" | "agendadoPara"> {
+  const status = post.status ?? pedido;
+  if (status === "draft" || status === "pending") return { situacao: "RASCUNHO" };
+  if (status !== "future") return { situacao: "PUBLICADO" };
+  // `date` vem sem fuso, no horário do site (Brasília nos blogs daqui).
+  const data = new Date(post.date_gmt ? `${post.date_gmt}Z` : `${post.date}-03:00`);
+  return Number.isNaN(data.getTime()) ? { situacao: "AGENDADO" } : { situacao: "AGENDADO", agendadoPara: data };
+}
+
+/**
+ * Campos do artigo depois do envio. Agendado fica PUBLICADO com `publishedAt`
+ * no futuro (sem status novo no banco): as telas mostram "Agendado" e a
+ * distribuição só pega o artigo quando a data chega.
+ */
+export function camposDaPublicacao(post: WpCreatePostResult) {
+  return {
+    wpPostId: post.id,
+    wpUrl: post.link,
+    status: post.situacao === "RASCUNHO" ? ("RASCUNHO" as const) : ("PUBLICADO" as const),
+    publishedAt: post.agendadoPara ?? new Date(),
+  };
 }

@@ -105,7 +105,8 @@ export async function enqueueDistributionPackages(log: DistributionLogFn = () =>
   const artigos = await prisma.article.findMany({
     where: {
       status: "PUBLICADO",
-      publishedAt: { gte: desde },
+      // Artigo agendado tem publishedAt no futuro: o link só abre naquele dia.
+      publishedAt: { gte: desde, lte: new Date() },
       // Sem URL pública não há para onde mandar tráfego (rascunhos e
       // artigos com falha nunca entram por causa do status acima).
       wpUrl: { not: null },
